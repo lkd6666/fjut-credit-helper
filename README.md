@@ -7,9 +7,11 @@
 > **福建理工大学（FJUT）全校性公共选修课 / 通识选修课学分查询与选课推荐工具**  
 > 作者：**[lkd6666](https://github.com/lkd6666)**
 
+[功能介绍](#功能介绍) · [快速使用](#快速使用) · [学分核算规则](#学分核算规则) · [技术架构](#技术架构) · [项目目录](#项目目录) · [本地开发与构建](#本地开发与构建) · [隐私与安全](#隐私与安全)
+
 ---
 
-## 这个工具能帮你做什么？
+## 功能介绍
 
 福建理工大学的同学毕业前，不仅需要修满全校性公共选修课的**总学分**，还必须满足各个**必修模块**（如创新创业、公共艺术、四史教育等）的学分要求。  
 教务系统默认不会按模块自动汇总，手动核对成绩、排查挂科/补考、再对着教务处发的上百门选课 Excel 表格挑课既费时又容易算错。
@@ -35,15 +37,15 @@
 
 ---
 
-## 快速使用（三步上手）
+## 快速使用
 
-1. **下载运行**：前往 **[Releases 页面](https://github.com/lkd6666/fjut-credit-helper/releases/latest)** 下载最新的 Windows 便携版 `.exe` 文件，**双击直接运行**（免安装、无需配置 Python 或额外浏览器驱动）。
+1. **下载运行**：前往 **[Releases 页面](https://github.com/lkd6666/fjut-credit-helper/releases/latest)** 下载最新的 Windows 便携版 `FJUT-Credit-Helper-v*-win-x64-portable.exe`，**双击直接运行**（免安装、无需配置 Python 或额外浏览器驱动）。
 2. **登录查询**：点击左下角账号卡片，填写学号、统一身份认证密码并选择入学年级，点击「保存并开始查询」。
 3. **查看报告与选课**：等待查询完成后自动弹出学分总览页面，点击缺失模块的「去选课 →」即可查看精准推荐课程并复制代码用于教务系统选课。
 
 ---
 
-## 支持的培养方案核算规则
+## 学分核算规则
 
 | 入学年级 | 总学分要求 | 必修模块要求 |
 | :--- | :---: | :--- |
@@ -53,28 +55,91 @@
 
 ---
 
-## 隐私与安全说明
+## 技术架构
+
+本项目采用轻量级桌面端方案，**零运行时第三方依赖**（`package.json` 中 `dependencies` 为空），兼顾启动速度、安装包体积与可维护性：
+
+| 模块 | 技术选型与实现说明 |
+| :--- | :--- |
+| **桌面框架与体积优化** | 基于 **Electron 35** + 原生 HTML / CSS / ES2022，结合 `electron-builder`（`asar` 最大压缩）与自定义 `afterPack.js` 钩子裁剪多余语言包和软渲染库，单文件 Windows 便携版体积约 **66.7 MB**。 |
+| **教务数据采集引擎** | 直接复用 Electron 内置 Chromium（`BrowserWindow` + `webContents.executeJavaScript`），无需外部浏览器或驱动；基于 `dom-ready` 事件加速页面流转，采用 jqGrid / DOM 表格 / 接口多层级容错解析，并通过统一异常恢复包装器与轮询自动接管验证码、滑块与弹窗。 |
+| **悬浮进度条（HUD）** | 独立无边框置顶透明窗口，通过主进程 IPC 同步 5 步采集状态，查询时自动收起主窗口、遇交互时原位展开，全部完成后自动还原结果页。 |
+| **高兼容课表解析器** | 纯 Node.js 内置模块实现（`zlib` 解压 + 自研 OpenXML / 编码解析），支持 `.xlsx`（含合并单元格向下填充、多工作表合并）、`.csv` / `.tsv`（自动识别 UTF-8 / GB18030 编码）、正方导出的 HTML/XML 伪 `.xls` 与 `.json`；具备自动定位表头、同义词与列内容特征推断及可视化手动列映射能力。 |
+| **前端界面与交互** | 零原生 `<select>`，自研带搜索功能的毛玻璃动画下拉组件；配合 CSS 变量实现浅色/深色双主题、滑动指示器、环形学分计数动画与流畅过渡动效。 |
+| **持续集成与发布** | 通过 **GitHub Actions**（`windows-latest`）在推送 `v*` 标签或手动触发时自动完成语法与单元测试、打包便携版 `.exe`、生成 `SHA256SUMS.txt` 并发布至 GitHub Releases。 |
+
+---
+
+## 项目目录
+
+```text
+fjut-credit-helper/
+├── .github/
+│   └── workflows/
+│       └── release.yml         # GitHub Actions 自动测试、打包与 Release 工作流
+├── assets/
+│   ├── icon.ico                # Windows 应用图标
+│   └── icon.png                # 应用源图标
+├── data/
+│   └── courses_data.json       # 默认内置课程库（2026-2027-2 全校通识选修课 111 门）
+├── electron/
+│   ├── main.js                 # Electron 主进程：窗口管理、HUD 调度、本地存储与 IPC
+│   ├── preload.js              # 主窗口安全预加载桥接（contextIsolation）
+│   ├── hudPreload.js           # 左下角悬浮进度窗预加载桥接
+│   ├── crawler.js              # 教务系统自动化采集、多层级解析与异常/验证码恢复引擎
+│   └── excelParser.js          # 零依赖高兼容选课表解析器（xlsx / xls / csv / json）
+├── renderer/
+│   ├── index.html              # 主界面骨架（总览 / 选课推荐 / 已修明细 / 导入与设置浮层）
+│   ├── styles.css              # 极简浅/深色双主题样式与动效系统
+│   ├── app.js                  # 主界面交互状态管理、筛选、预选清单与导入列映射
+│   ├── creditLogic.js          # 各年级培养方案学分核算与智能推荐核心算法
+│   ├── select.js               # 自研动画下拉选择器组件（支持即时搜索与键盘导航）
+│   └── hud.html                # 左下角置顶悬浮进度条与交互恢复小窗
+├── scripts/
+│   ├── afterPack.js            # electron-builder 打包瘦身钩子（裁剪语言包与冗余 DLL）
+│   └── generate-icon.js        # 应用图标生成脚本
+├── package.json                # 项目元信息、脚本与打包配置
+├── LICENSE                     # MIT 开源协议
+└── README.md                   # 项目说明文档
+```
+
+---
+
+## 本地开发与构建
+
+环境要求：**Node.js 20+**（推荐 22 LTS）。
+
+```bash
+# 1. 克隆仓库
+git clone https://github.com/lkd6666/fjut-credit-helper.git
+cd fjut-credit-helper
+
+# 2. 安装开发依赖
+npm install
+
+# 3. 本地启动应用
+npm start
+
+# 4. 本地打包 Windows 便携版（输出至 release/ 目录）
+npm run build
+```
+
+如需通过 GitHub Actions 发布新版本，只需更新 `package.json` 中的版本号并推送对应标签即可自动构建并发布 Release：
+
+```bash
+git tag v2.0.1
+git push origin v2.0.1
+```
+
+---
+
+## 隐私与安全
 
 - 本软件为**纯本地桌面程序**，所有网络请求仅直接访问福建理工大学官方 WebVPN 与教务管理系统，不经过任何第三方中转服务器。
 - 账号配置与导入的自定义选课表仅保存在你本机 `%APPDATA%/fjut-credit-helper/` 目录下；若不希望本机保存密码，可在设置中关闭「记住密码」。
 - 导出的诊断日志会自动脱敏，不包含密码。
 
 ---
-
-## 本地开发与自动构建
-
-```bash
-# 安装开发依赖
-npm install
-
-# 本地启动运行
-npm start
-
-# 本地打包 Windows 便携版（输出至 release/ 目录）
-npm run build
-```
-
-本仓库配置了 [GitHub Actions 工作流](.github/workflows/release.yml)：推送 `v*` 标签（如 `v2.0.0`）或在 Actions 页面手动触发时，会自动在 Windows 云端环境构建便携版 `.exe`、生成 `SHA256SUMS.txt` 并发布至 GitHub Releases。
 
 ## 开源协议与免责声明
 
