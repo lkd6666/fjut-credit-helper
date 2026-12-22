@@ -1,0 +1,85 @@
+name: Build & Release Windows Portable
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布版本号标签（例如 v2.0.0；留空则仅生成构建产物不创建 Release）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64 Portable
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 校验语法与核心学分/解析逻辑
+        shell: pwsh
+        run: |
+          node --check electron/main.js
+          node --check electron/preload.js
+          node --check electron/hudPreload.js
+          node --check electron/crawler.js
+          node --check electron/excelParser.js
+          node --check renderer/creditLogic.js
+          node --check renderer/select.js
+          node --check renderer/app.js
+          node -e "const assert=require('assert'); const L=require('./renderer/creditLogic'); const d=require('./data/courses_data.json'); assert(d.courses.length>=100); assert.strictEqual(L.evaluateGrade('不合格').passed, false); assert.strictEqual(L.evaluateGrade('合格').passed, true); console.log('CI checks passed:', d.courses.length, 'courses');"
+
+      - name: 打包 Windows 极简便携版 (.exe)
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win --publish never
+
+      - name: 生成 SHA-256 校验文件
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem "release\*.exe"
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($f.Name)"
+          }
+          $lines | Set-Content -Path "release\SHA256SUMS.txt" -Encoding utf8
+          Get-Content "release\SHA256SUMS.txt"
+
+      - name: 上传构建产物（Artifact）
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-portable-exe
+          path: |
+            release/*.exe
+            release/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: 自动发布 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          name: 福工选课助手 ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            release/*.exe
+            release/SHA256SUMS.txt

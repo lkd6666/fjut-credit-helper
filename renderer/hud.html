@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';" />
+  <title>查询进度</title>
+  <style>
+    :root {
+      --card-bg: rgba(255, 255, 255, 0.94);
+      --border: rgba(15, 23, 42, 0.11);
+      --text: #111827;
+      --text-2: #4b5563;
+      --muted: #8b95a5;
+      --track: rgba(15, 23, 42, 0.08);
+      --brand: #2563eb;
+      --emerald: #059669;
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --rose: #dc2626;
+      --rose-soft: rgba(220, 38, 38, 0.1);
+      --ink: #111827;
+      --ink-text: #ffffff;
+      --soft-bg: rgba(15, 23, 42, 0.06);
+      --shadow: 0 12px 32px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
+    }
+
+    [data-theme="dark"] {
+      --card-bg: rgba(20, 25, 36, 0.94);
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #f3f5f8;
+      --text-2: #b4bfd1;
+      --muted: #76849b;
+      --track: rgba(255, 255, 255, 0.1);
+      --brand: #60a5fa;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.15);
+      --rose: #f87171;
+      --rose-soft: rgba(248, 113, 113, 0.16);
+      --ink: #f3f5f8;
+      --ink-text: #0c0f16;
+      --soft-bg: rgba(255, 255, 255, 0.09);
+      --shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+      color: var(--text);
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .wrap {
+      padding: 8px;
+      height: 100%;
+      display: flex;
+      align-items: flex-end;
+    }
+
+    .hud-card {
+      width: 100%;
+      background: var(--card-bg);
+      backdrop-filter: blur(22px);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+      padding: 13px 15px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      transition: border-color 0.25s ease;
+    }
+
+    .hud-card.paused {
+      border-color: var(--amber);
+    }
+
+    .hud-card.done {
+      border-color: var(--emerald);
+    }
+
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      -webkit-app-region: drag;
+    }
+
+    .head-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 99px;
+      background: var(--brand);
+      flex-shrink: 0;
+      animation: breathe 1.4s ease-in-out infinite;
+    }
+    .hud-card.paused .dot { background: var(--amber); }
+    .hud-card.done .dot { background: var(--emerald); animation: none; }
+
+    @keyframes breathe {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.45); opacity: 0.4; }
+    }
+
+    .step-title {
+      font-size: 13px;
+      font-weight: 700;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .head-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      -webkit-app-region: no-drag;
+    }
+
+    .pct {
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--brand);
+      margin-right: 4px;
+    }
+    .hud-card.done .pct { color: var(--emerald); }
+    .hud-card.paused .pct { color: var(--amber); }
+
+    .ico-btn {
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .ico-btn:hover { background: var(--soft-bg); color: var(--text); }
+    .ico-btn.danger:hover { background: var(--rose-soft); color: var(--rose); }
+    .ico-btn svg { width: 13.5px; height: 13.5px; }
+
+    .desc {
+      font-size: 12px;
+      color: var(--text-2);
+      line-height: 1.45;
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
+
+    .bar-track {
+      height: 5px;
+      border-radius: 99px;
+      background: var(--track);
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      width: 8%;
+      border-radius: 99px;
+      background: var(--brand);
+      transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.25s;
+    }
+    .hud-card.paused .bar-fill { background: var(--amber); }
+    .hud-card.done .bar-fill { background: var(--emerald); }
+
+    .steps {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    .steps span {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: color 0.2s;
+    }
+    .steps i {
+      width: 5px;
+      height: 5px;
+      border-radius: 99px;
+      background: var(--track);
+      display: inline-block;
+    }
+    .steps span.active { color: var(--brand); font-weight: 700; }
+    .steps span.active i { background: var(--brand); }
+    .steps span.done { color: var(--emerald); }
+    .steps span.done i { background: var(--emerald); }
+    .steps span.paused { color: var(--amber); font-weight: 700; }
+    .steps span.paused i { background: var(--amber); }
+
+    /* 遇验证码 / 弹窗 / 异常时展开的简洁操作区 */
+    .int-panel {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .int-panel.show { display: flex; }
+
+    .int-hint {
+      font-size: 11.5px;
+      color: var(--rose);
+      background: var(--rose-soft);
+      padding: 6px 9px;
+      border-radius: 8px;
+      line-height: 1.4;
+      display: none;
+    }
+    .int-hint.show { display: block; }
+
+    .auto-tip {
+      font-size: 11px;
+      color: var(--emerald);
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .act-btn {
+      height: 27px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 7px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+      background: var(--soft-bg);
+      color: var(--text);
+    }
+    .act-btn:hover { filter: brightness(0.95); }
+    .act-btn.primary { background: var(--ink); color: var(--ink-text); }
+    .act-btn.emerald { background: var(--emerald); color: #fff; }
+    .act-btn.hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div id="hud-card" class="hud-card">
+      <div class="head">
+        <div class="head-left">
+          <span class="dot"></span>
+          <span id="hud-title" class="step-title">正在初始化教务查询...</span>
+        </div>
+        <div class="head-right">
+          <span id="hud-pct" class="pct">0%</span>
+          <button id="btn-browser" class="ico-btn" type="button" title="置顶教务浏览器">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="4" width="18" height="16" rx="2.5" />
+              <line x1="3" y1="9" x2="21" y2="9" />
+            </svg>
+          </button>
+          <button id="btn-cancel" class="ico-btn danger" type="button" title="中止查询">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M6 6l12 12M18 6L6 18" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="hud-desc" class="desc">查询完成后将自动打开主窗口展示学分结果</div>
+
+      <div class="bar-track">
+        <div id="hud-fill" class="bar-fill"></div>
+      </div>
+
+      <div class="steps" id="hud-steps">
+        <span data-s="1"><i></i>VPN</span>
+        <span data-s="2"><i></i>教务</span>
+        <span data-s="3"><i></i>认证</span>
+        <span data-s="4"><i></i>选课</span>
+        <span data-s="5"><i></i>成绩</span>
+      </div>
+
+      <!-- 人工介入操作区（仅遇验证码/弹窗/异常时展开） -->
+      <div id="int-panel" class="int-panel">
+        <div id="int-hint" class="int-hint"></div>
+        <div id="int-auto" class="auto-tip">● 正在监听页面，完成操作后自动继续</div>
+        <div class="actions">
+          <button id="act-continue" class="act-btn primary" type="button">已完成，继续</button>
+          <button id="act-extract" class="act-btn emerald hidden" type="button">读取当前页</button>
+          <button id="act-retry" class="act-btn hidden" type="button">重试</button>
+          <button id="act-skip" class="act-btn hidden" type="button">跳过</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const STEP_TITLES = {
+      1: '1/5 · WebVPN 登录',
+      2: '2/5 · 进入教务系统',
+      3: '3/5 · 统一身份认证',
+      4: '4/5 · 拉取选课名单',
+      5: '5/5 · 拉取成绩并统计'
+    };
+
+    const card = document.getElementById('hud-card');
+    const titleEl = document.getElementById('hud-title');
+    const descEl = document.getElementById('hud-desc');
+    const pctEl = document.getElementById('hud-pct');
+    const fillEl = document.getElementById('hud-fill');
+    const intPanel = document.getElementById('int-panel');
+    const intHint = document.getElementById('int-hint');
+    const intAuto = document.getElementById('int-auto');
+
+    function updateSteps(step, stepState) {
+      document.querySelectorAll('#hud-steps span').forEach((el) => {
+        const s = Number(el.dataset.s);
+        el.className = '';
+        if (stepState === 'done') el.classList.add('done');
+        else if (step > 0) {
+          if (s < step) el.classList.add('done');
+          else if (s === step) el.classList.add(stepState === 'paused' ? 'paused' : 'active');
+        }
+      });
+    }
+
+    window.hudAPI.onTheme((t) => {
+      document.documentElement.setAttribute('data-theme', t === 'dark' ? 'dark' : 'light');
+    });
+
+    window.hudAPI.onUpdate((data) => {
+      if (data.type === 'progress') {
+        card.classList.remove('paused', 'done');
+        intPanel.classList.remove('show');
+        if (data.stepState === 'done') card.classList.add('done');
+        titleEl.textContent = data.stepState === 'done'
+          ? '查询完成，正在打开结果页'
+          : (STEP_TITLES[data.step] || '正在查询学分...');
+        if (data.text) descEl.textContent = data.text;
+        if (typeof data.percent === 'number') {
+          pctEl.textContent = `${Math.round(data.percent)}%`;
+          fillEl.style.width = `${Math.max(4, Math.min(100, data.percent))}%`;
+        }
+        updateSteps(data.step || 0, data.stepState || 'running');
+      } else if (data.type === 'intervention') {
+        card.classList.remove('done');
+        card.classList.add('paused');
+        titleEl.textContent = data.title || '需要您手动操作';
+        descEl.textContent = data.message || '请在浏览器窗口完成操作';
+        if (data.hintText) {
+          intHint.textContent = `页面提示：${data.hintText}`;
+          intHint.classList.add('show');
+        } else {
+          intHint.classList.remove('show');
+        }
+        intAuto.style.display = data.hasAutoDetect ? 'flex' : 'none';
+        document.getElementById('act-extract').classList.toggle('hidden', !data.canExtractNow);
+        document.getElementById('act-retry').classList.toggle('hidden', !data.canRetry);
+        document.getElementById('act-skip').classList.toggle('hidden', !data.canSkip);
+        intPanel.classList.add('show');
+        updateSteps(data.step || 0, 'paused');
+      } else if (data.type === 'intervention-cleared') {
+        card.classList.remove('paused');
+        intPanel.classList.remove('show');
+      }
+    });
+
+    document.getElementById('btn-browser').addEventListener('click', () => window.hudAPI.focusBrowser());
+    document.getElementById('btn-cancel').addEventListener('click', () => window.hudAPI.cancelQuery());
+    document.getElementById('act-continue').addEventListener('click', () => window.hudAPI.resolveIntervention('continue'));
+    document.getElementById('act-extract').addEventListener('click', () => window.hudAPI.resolveIntervention('extract'));
+    document.getElementById('act-retry').addEventListener('click', () => window.hudAPI.resolveIntervention('retry'));
+    document.getElementById('act-skip').addEventListener('click', () => window.hudAPI.resolveIntervention('skip'));
+  </script>
+</body>
+</html>

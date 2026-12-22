@@ -1,0 +1,64 @@
+{
+  "name": "fjut-credit-helper",
+  "version": "2.0.0",
+  "description": "福建理工大学公选课学分查询与智能选课推荐工具（Electron重构版）",
+  "main": "electron/main.js",
+  "author": "lkd6666",
+  "license": "MIT",
+  "homepage": "https://github.com/lkd6666/fjut-credit-helper#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lkd6666/fjut-credit-helper.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lkd6666/fjut-credit-helper/issues"
+  },
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win",
+    "build:dir": "electron-builder --win --dir"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "35.7.5",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "cn.edu.fjut.creditquery",
+    "productName": "福建理工大学-公选课学分查询工具",
+    "artifactName": "FJUT-Credit-Helper-v${version}-win-x64-portable.${ext}",
+    "directories": {
+      "output": "release"
+    },
+    "asar": true,
+    "compression": "maximum",
+    "removePackageScripts": true,
+    "removePackageKeywords": true,
+    "includeSubNodeModules": false,
+    "files": [
+      "electron/**/*",
+      "renderer/**/*",
+      "data/courses_data.json",
+      "assets/icon.png",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "afterPack": "scripts/afterPack.js",
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "splashImage": null,
+      "unicode": true
+    }
+  }
+}

@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;" />
+  <title>福工选课助手 · 福建理工大学公选课学分查询</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- 极淡的环境呼吸光晕（营造轻盈通透的空间感） -->
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- ==================== 极简窄侧边栏 ==================== -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <rect width="32" height="32" rx="9" fill="currentColor" />
+            <path d="M16 8.5L25.5 13.2L16 17.9L6.5 13.2L16 8.5Z" fill="#fff" />
+            <path d="M10.5 16V20.2C10.5 21.8 13 23.2 16 23.2C19 23.2 21.5 21.8 21.5 20.2V16L16 18.8L10.5 16Z" fill="rgba(255,255,255,0.82)" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">福工选课助手</div>
+          <div class="brand-meta">FJUT · <span id="app-version">v2.0</span></div>
+        </div>
+      </div>
+
+      <nav class="nav" id="sidebar-nav" aria-label="主导航">
+        <div class="nav-slider" id="nav-slider"></div>
+
+        <button class="nav-item active" data-tab="overview" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85">
+            <rect x="3.5" y="3.5" width="7" height="7" rx="2" />
+            <rect x="13.5" y="3.5" width="7" height="7" rx="2" />
+            <rect x="3.5" y="13.5" width="7" height="7" rx="2" />
+            <rect x="13.5" y="13.5" width="7" height="7" rx="2" />
+          </svg>
+          <span>学分总览</span>
+          <em id="badge-overview" class="nav-count hidden"></em>
+        </button>
+
+        <button class="nav-item" data-tab="courses" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85">
+            <path d="M4.5 7h15M4.5 12h15M4.5 17h9.5" stroke-linecap="round" />
+          </svg>
+          <span>已选课程</span>
+          <em id="badge-courses" class="nav-count">0</em>
+        </button>
+
+        <button class="nav-item" data-tab="recommend" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85">
+            <path d="M12 3l2.6 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.3 2.9 1.1-6.1-4.5-4.2 6.1-.8L12 3z" stroke-linejoin="round" />
+          </svg>
+          <span>选课推荐</span>
+          <em id="badge-recommend" class="nav-count">111</em>
+        </button>
+
+        <button class="nav-item" data-tab="logs" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85">
+            <polyline points="5 16 10 11 5 6" stroke-linecap="round" stroke-linejoin="round" />
+            <line x1="12.5" y1="18" x2="19.5" y2="18" stroke-linecap="round" />
+          </svg>
+          <span>运行日志</span>
+          <em id="badge-logs" class="nav-count">0</em>
+        </button>
+      </nav>
+
+      <!-- 底部极简账号与查询操作坞 -->
+      <div class="sidebar-dock">
+        <button id="btn-open-account" class="account-tile" type="button" title="配置学号、密码、年级与浏览器">
+          <div class="account-avatar" id="dock-avatar">学</div>
+          <div class="account-info">
+            <div class="account-id" id="dock-user">未配置账号</div>
+            <div class="account-sub" id="dock-sub">2024级 · 本机 Edge</div>
+          </div>
+          <svg class="account-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M9 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+
+        <div class="dock-action-row">
+          <button id="btn-start-query" class="btn btn-ink btn-full" type="button">
+            <span class="btn-dot" id="query-pulse-dot"></span>
+            <span id="btn-start-label">开始查询学分</span>
+          </button>
+          <button id="btn-cancel-query" class="btn-icon-square danger hidden" type="button" title="中止查询">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+
+        <!-- 仅在查询进行中丝滑展开的细进度条 -->
+        <div id="dock-progress" class="dock-progress">
+          <div class="dock-progress-head">
+            <span id="progress-text">就绪</span>
+            <span id="progress-percent">0%</span>
+          </div>
+          <div class="dock-track">
+            <div id="progress-fill" class="dock-fill"></div>
+          </div>
+        </div>
+
+        <div class="dock-utils">
+          <button id="btn-open-browser" class="util-btn" type="button" title="打开所选浏览器访问教务系统">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18" />
+            </svg>
+            <span>浏览器</span>
+          </button>
+          <button id="btn-clear-session" class="util-btn" type="button" title="清除登录缓存以便切换账号或重登">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M3 3v5h5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>清缓存</span>
+          </button>
+          <button id="btn-theme" class="util-btn icon-only" type="button" title="切换浅色 / 深色模式">
+            <svg id="icon-sun" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke-linecap="round" />
+            </svg>
+            <svg id="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M20.5 13A8.5 8.5 0 1111 3.5 6.5 6.5 0 0020.5 13z" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ==================== 主内容工作区（无多余顶条，大呼吸留白） ==================== -->
+    <main class="main-stage">
+      <!-- ========== TAB 1: 学分总览 ========== -->
+      <section id="view-overview" class="stage-view active">
+        <!-- 未查询时：极简居中的欢迎画布 -->
+        <div id="overview-empty" class="welcome-stage">
+          <div class="welcome-hero">
+            <div class="eyebrow">福建理工大学 · 通识选修学分助手</div>
+            <h1 class="hero-headline">清晰掌控每一分公选学分</h1>
+            <p class="hero-lead">
+              点击开始查询后将自动收起主窗口，在屏幕左下角浮现置顶进度条实时提示；遇到验证码或弹窗可直接就地操作，全部完成后自动弹出学分结果页。
+            </p>
+            <div class="hero-cta-row">
+              <button id="btn-welcome-query" class="btn btn-ink btn-lg" type="button">登录并查询我的学分</button>
+              <button id="btn-welcome-browse" class="btn btn-soft btn-lg" type="button">浏览 2026-2027-2 可选课程</button>
+            </div>
+          </div>
+
+          <div class="plan-card">
+            <div class="plan-card-top">
+              <div>
+                <div class="plan-card-title" id="empty-plan-label">2022–2025级培养方案</div>
+                <div class="plan-card-note" id="empty-plan-note"></div>
+              </div>
+              <div class="plan-total-num" id="empty-plan-total">8.0 <span>学分</span></div>
+            </div>
+            <div class="plan-modules-strip" id="empty-plan-modules"></div>
+          </div>
+        </div>
+
+        <!-- 查询完成后的清爽仪表盘 -->
+        <div id="overview-data" class="dashboard-stage hidden">
+          <header class="page-head">
+            <div>
+              <div class="eyebrow" id="dash-student-meta">2024级 · 培养方案</div>
+              <h1 class="page-title" id="dash-headline">学分总览</h1>
+            </div>
+            <div class="page-head-actions">
+              <button id="btn-copy-report" class="btn btn-soft" type="button">复制文字报告</button>
+              <button id="btn-dash-recommend" class="btn btn-ink" type="button">查看 2026-2027-2 推荐</button>
+            </div>
+          </header>
+
+          <div id="overview-warnings" class="notice-stack hidden"></div>
+
+          <!-- 顶部 3 列核心指标卡（留白宽敞、重点突出） -->
+          <div class="metrics-row">
+            <!-- 主指标：环形学分进度 -->
+            <div class="surface metric-ring-card">
+              <div class="ring-box">
+                <svg class="ring-svg" viewBox="0 0 100 100">
+                  <circle class="ring-track" cx="50" cy="50" r="41" />
+                  <circle id="gauge-arc" class="ring-fill" cx="50" cy="50" r="41" stroke-dasharray="257.61" stroke-dashoffset="257.61" />
+                </svg>
+                <div class="ring-label">
+                  <span id="kpi-total-earned" class="ring-num">0.0</span>
+                  <span id="kpi-total-req" class="ring-den">/ 8.0</span>
+                </div>
+              </div>
+              <div class="ring-info">
+                <div class="metric-k">总学分进度</div>
+                <div id="kpi-total-badge" class="metric-status">还差 8.0 学分</div>
+                <div id="kpi-pure-detail" class="metric-sub">合格公选课 0.0 分</div>
+              </div>
+            </div>
+
+            <!-- 课程状态 -->
+            <div class="surface metric-card">
+              <div class="metric-head">
+                <span class="metric-k">公选课修读</span>
+                <span id="kpi-pub-count" class="metric-muted">共 0 门</span>
+              </div>
+              <div class="stat-tri">
+                <div><strong id="kpi-pass-cnt">0</strong><span>合格</span></div>
+                <div><strong id="kpi-pending-cnt" class="c-amber">0</strong><span>待出分</span></div>
+                <div><strong id="kpi-fail-cnt" class="c-rose">0</strong><span>不合格</span></div>
+              </div>
+              <div id="kpi-projected-meta" class="metric-sub">全部出分后预计 0.0 分</div>
+            </div>
+
+            <!-- 特殊加分项 -->
+            <div class="surface metric-card">
+              <div class="metric-head">
+                <span class="metric-k">专项学分</span>
+                <span id="kpi-ai-badge" class="metric-muted">自动检测</span>
+              </div>
+              <div class="toggle-line">
+                <span>人工智能培训 (+2.0分)</span>
+                <label class="switch">
+                  <input id="toggle-ai-override" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div id="kpi-ai-note" class="metric-sub">由成绩单自动核验</div>
+              <div id="kpi-career-note" class="metric-sub c-brand hidden">· 职业生涯规划已按 2.0 分核算</div>
+            </div>
+          </div>
+
+          <!-- 必修模块进度 -->
+          <div class="block">
+            <div class="block-head">
+              <h2>必修模块进度</h2>
+              <span id="kpi-mod-summary" class="block-sub"></span>
+            </div>
+            <div id="required-modules-grid" class="module-cards"></div>
+          </div>
+
+          <!-- 其他已修模块 & 待关注课程 -->
+          <div class="split-grid">
+            <div class="surface panel">
+              <div class="panel-head">
+                <h3>其他已修模块</h3>
+                <span id="other-modules-total" class="metric-muted">0.0 分</span>
+              </div>
+              <div id="other-modules-list" class="clean-list"></div>
+            </div>
+
+            <div class="surface panel">
+              <div class="panel-head">
+                <h3>待出分与不合格课程</h3>
+                <span id="attention-count" class="metric-muted">0 门</span>
+              </div>
+              <div id="attention-courses-list" class="clean-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== TAB 2: 已选课程 ========== -->
+      <section id="view-courses" class="stage-view">
+        <header class="page-head">
+          <div>
+            <h1 class="page-title">已选课程</h1>
+            <p class="page-sub">公选与通识课程自动置顶，点击课程代码可直接复制</p>
+          </div>
+          <div class="search-field compact">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5" stroke-linecap="round"/></svg>
+            <input id="courses-search" type="text" placeholder="搜索课程、代码、归属..." />
+          </div>
+        </header>
+
+        <div class="seg-wrap" id="courses-filter-pills">
+          <div class="seg-slider" id="courses-seg-slider"></div>
+          <button class="seg-btn active" data-filter="all" type="button">全部</button>
+          <button class="seg-btn" data-filter="public" type="button">仅公选课</button>
+          <button class="seg-btn" data-filter="passed" type="button">合格</button>
+          <button class="seg-btn" data-filter="retake" type="button">补考/重修过</button>
+          <button class="seg-btn" data-filter="pending" type="button">待出分</button>
+          <button class="seg-btn" data-filter="failed" type="button">不合格</button>
+        </div>
+
+        <div class="surface table-surface">
+          <div id="courses-empty-state" class="empty-view">
+            暂无已选课程数据，请点击左下角「开始查询学分」获取。
+          </div>
+          <div id="courses-table-wrap" class="table-scroll hidden">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th style="width: 112px">学年学期</th>
+                  <th>课程</th>
+                  <th style="width: 180px">课程归属</th>
+                  <th style="width: 70px" class="text-right">学分</th>
+                  <th style="width: 120px" class="text-right">成绩状态</th>
+                </tr>
+              </thead>
+              <tbody id="courses-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== TAB 3: 2026-2027-2 课程推荐（极致简洁 + 支持自定义导入选课表） ========== -->
+      <section id="view-recommend" class="stage-view">
+        <header class="page-head">
+          <div>
+            <div class="eyebrow-row">
+              <span class="eyebrow" id="rec-catalog-eyebrow">2026-2027学年第二学期全校通识选修课可选课程</span>
+              <button id="btn-reset-catalog" class="eyebrow-reset hidden" type="button" title="恢复程序内置的 2026-2027-2 课程表">恢复默认表</button>
+            </div>
+            <h1 class="page-title" id="rec-page-title">智能选课推荐</h1>
+            <p class="page-sub" id="rec-page-sub">全校共 111 门可选课程 · 支持拖入教务处 Excel/CSV 自动更新</p>
+          </div>
+
+          <div class="page-head-actions">
+            <button id="btn-import-catalog" class="btn btn-soft" type="button" title="导入教务处最新发布的 .xlsx / .xls / .csv 选课一览表">
+              <svg style="width:15px;height:15px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                <path d="M12 15V4m0 0l-4 4m4-4l4 4" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke-linecap="round" />
+              </svg>
+              <span>导入选课表</span>
+            </button>
+            <!-- 丝滑滑动分段切换器 -->
+            <div class="seg-wrap primary" id="recommend-mode-switch">
+              <div class="seg-slider" id="rec-mode-slider"></div>
+              <button class="seg-btn active" data-mode="smart" type="button">智能推荐</button>
+              <button class="seg-btn" data-mode="all" type="button">全部 111 门</button>
+            </div>
+          </div>
+        </header>
+
+        <!-- 单行极简筛选栏（全部采用自定义动画下拉组件，零原生 select） -->
+        <div class="filter-bar">
+          <div class="search-field flex-1">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5" stroke-linecap="round"/></svg>
+            <input id="rec-search" type="text" placeholder="搜索课程名、代码、教师、学院或备注..." />
+          </div>
+          <div id="sel-rec-grade"></div>
+          <div id="sel-rec-campus"></div>
+          <div id="sel-rec-module"></div>
+          <div id="sel-rec-type"></div>
+          <button id="btn-reset-rec-filters" class="btn-text-subtle" type="button">重置</button>
+        </div>
+
+        <!-- 简洁清爽的双列课程卡片 -->
+        <div id="recommend-list" class="course-grid"></div>
+      </section>
+
+      <!-- ========== TAB 4: 运行日志 ========== -->
+      <section id="view-logs" class="stage-view">
+        <header class="page-head">
+          <div>
+            <h1 class="page-title">运行日志</h1>
+            <p class="page-sub">实时记录浏览器连接、登录与数据拉取过程</p>
+          </div>
+          <div class="page-head-actions">
+            <button id="btn-export-logs" class="btn btn-soft" type="button">导出脱敏日志</button>
+            <button id="btn-clear-logs" class="btn-text-subtle" type="button">清空</button>
+          </div>
+        </header>
+
+        <div class="seg-wrap" id="logs-filter-pills">
+          <div class="seg-slider" id="logs-seg-slider"></div>
+          <button class="seg-btn active" data-level="all" type="button">全部</button>
+          <button class="seg-btn" data-level="success" type="button">成功</button>
+          <button class="seg-btn" data-level="warn" type="button">提醒</button>
+          <button class="seg-btn" data-level="error" type="button">错误</button>
+        </div>
+
+        <div class="log-box" id="log-terminal"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 悬浮预选算分胶囊（流畅弹性浮现） -->
+  <div id="wishlist-bar" class="wishlist-pill hidden">
+    <div class="wishlist-copy">
+      <strong id="wishlist-count">已选 0 门</strong>
+      <span id="wishlist-calc"></span>
+    </div>
+    <div class="wishlist-btns">
+      <button id="btn-copy-wishlist" class="btn btn-ink btn-sm" type="button">复制课程代码</button>
+      <button id="btn-clear-wishlist" class="btn-text-subtle" type="button">清空</button>
+    </div>
+  </div>
+
+  <!-- ==================== 账号与浏览器配置弹窗（流畅居中浮层） ==================== -->
+  <div id="account-modal" class="sheet-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet-card">
+      <div class="sheet-head">
+        <div>
+          <h3>账号与查询设置</h3>
+          <p>仅保存在本机用户目录，不上传至任何服务器</p>
+        </div>
+        <button id="btn-close-account" class="icon-close" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <div class="sheet-body">
+        <div class="form-field">
+          <label for="input-username">学号</label>
+          <input id="input-username" class="clean-input" type="text" placeholder="请输入福建理工大学学号" autocomplete="off" />
+        </div>
+
+        <div class="form-field">
+          <label for="input-password">统一认证密码</label>
+          <div class="pwd-field">
+            <input id="input-password" class="clean-input" type="password" placeholder="WebVPN / 信息门户密码" autocomplete="off" />
+            <button id="btn-toggle-pwd" class="pwd-eye" type="button" title="显示/隐藏密码">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z" />
+                <circle cx="12" cy="12" r="2.8" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label>入学年级</label>
+          <div id="sel-grade"></div>
+        </div>
+
+        <label class="toggle-line sheet-switch">
+          <div>
+            <div style="font-weight:600;font-size:13px;">后台静默查询</div>
+            <div style="font-size:11.5px;color:var(--text-muted);">隐藏教务浏览器窗口，仅保留左下角进度条，遇验证码再自动弹出</div>
+          </div>
+          <span class="switch">
+            <input id="chk-silent" type="checkbox" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+
+        <label class="toggle-line sheet-switch">
+          <div>
+            <div style="font-weight:600;font-size:13px;">记住密码</div>
+            <div style="font-size:11.5px;color:var(--text-muted);">下次打开自动填充，便于一键复查</div>
+          </div>
+          <span class="switch">
+            <input id="chk-remember" type="checkbox" checked />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+      </div>
+
+      <div class="sheet-foot">
+        <button id="btn-save-only" class="btn btn-soft" type="button">仅保存</button>
+        <button id="btn-save-and-query" class="btn btn-ink" type="button">保存并开始查询</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 验证码 / 弹窗 / 未知异常 人工介入浮层 ==================== -->
+  <div id="intervention-modal" class="sheet-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet-card wide">
+      <div class="sheet-head">
+        <div class="int-title-wrap">
+          <div class="int-badges">
+            <span id="int-kind-badge" class="dot-tag warn">需要处理</span>
+            <span id="int-auto-pill" class="dot-tag ok">
+              <i class="live-pulse"></i> 自动监听中，完成后自动继续
+            </span>
+          </div>
+          <h3 id="int-title">检测到需要您处理的页面状态</h3>
+        </div>
+      </div>
+
+      <div class="sheet-body">
+        <p id="int-message" class="int-desc"></p>
+
+        <div id="int-hint-box" class="int-hint hidden">
+          <span>页面提示</span>
+          <div id="int-hint-text"></div>
+        </div>
+
+        <div class="int-meta">
+          <div><span>步骤</span><strong id="int-step-name">—</strong></div>
+          <div><span>浏览器</span><strong id="int-browser-name">—</strong></div>
+          <div class="url-line"><span>页面</span><code id="int-page-url">—</code></div>
+        </div>
+      </div>
+
+      <div class="sheet-foot between">
+        <button id="btn-int-browser" class="btn btn-soft" type="button">切换到浏览器窗口</button>
+        <div class="sheet-foot-right">
+          <button id="btn-int-cancel" class="btn-text-subtle danger" type="button">中止</button>
+          <button id="btn-int-skip" class="btn-text-subtle hidden" type="button">跳过此步</button>
+          <button id="btn-int-retry" class="btn btn-soft hidden" type="button">重试</button>
+          <button id="btn-int-extract" class="btn btn-emerald hidden" type="button">读取当前页</button>
+          <button id="btn-int-continue" class="btn btn-ink" type="button">已完成，继续</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 高兼容选课表导入与列映射微调浮层 ==================== -->
+  <div id="import-modal" class="sheet-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet-card xl">
+      <div class="sheet-head">
+        <div>
+          <div class="int-badges" style="margin-bottom:5px;">
+            <span id="imp-format-badge" class="dot-tag info">XLSX</span>
+            <span id="imp-stats-badge" class="dot-tag ok">已识别 0 门课程</span>
+          </div>
+          <h3>导入选课一览表</h3>
+          <p id="imp-file-desc">自动识别表头行、兼容多工作表与异构列名</p>
+        </div>
+        <button id="btn-close-import" class="icon-close" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <div class="sheet-body import-body">
+        <div class="form-field">
+          <label for="input-import-title">选课表显示标题（将标明在推荐页顶部）</label>
+          <input id="input-import-title" class="clean-input" type="text" placeholder="例如：2026-2027学年第二学期全校通识选修课可选课程" />
+        </div>
+
+        <!-- 可折叠列映射微调面板（兼容任意改版表头） -->
+        <div class="mapping-box" id="imp-mapping-box">
+          <button id="btn-toggle-mapping" class="mapping-toggle" type="button">
+            <span>列映射检查与微调（如表头改版可在此手动对齐）</span>
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M5.5 7.75L10 12.25L14.5 7.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <div id="imp-mapping-grid" class="mapping-grid hidden"></div>
+        </div>
+
+        <!-- 解析结果预览 -->
+        <div>
+          <div class="preview-head">
+            <span>解析结果预览（前 5 门）</span>
+            <span id="imp-extra-note" class="metric-muted"></span>
+          </div>
+          <div class="preview-table-wrap">
+            <table class="preview-table">
+              <thead>
+                <tr>
+                  <th>课程名称</th>
+                  <th>代码</th>
+                  <th>课程归属</th>
+                  <th>学分</th>
+                  <th>校区</th>
+                  <th>选课年级</th>
+                </tr>
+              </thead>
+              <tbody id="imp-preview-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="sheet-foot between">
+        <button id="btn-repick-file" class="btn btn-soft" type="button">更换文件</button>
+        <div class="sheet-foot-right">
+          <button id="btn-cancel-import" class="btn-text-subtle" type="button">取消</button>
+          <button id="btn-confirm-import" class="btn btn-ink" type="button">确认导入并应用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全局文件拖拽导入蒙层 -->
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-card">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+        <path d="M12 15V4m0 0l-4 4m4-4l4 4" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke-linecap="round" />
+      </svg>
+      <strong>松开即可智能解析选课表</strong>
+      <span>支持教务处导出的 .xlsx / .xls / .csv / .json 表格</span>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-stack"></div>
+
+  <script src="creditLogic.js"></script>
+  <script src="select.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
