@@ -209,13 +209,18 @@ function readZipEntries(buf) {
     const lhNameLen = buf.readUInt16LE(localHeaderOffset + 26);
     const lhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
     const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+    if (dataStart + compSize > buf.length) continue;
     const compressed = buf.subarray(dataStart, dataStart + compSize);
 
     let data = null;
-    if (compression === 0) {
-      data = compressed;
-    } else if (compression === 8) {
-      data = zlib.inflateRawSync(compressed);
+    try {
+      if (compression === 0) {
+        data = compressed;
+      } else if (compression === 8) {
+        data = zlib.inflateRawSync(compressed);
+      }
+    } catch (_) {
+      throw new Error('压缩数据解压失败，该 .xlsx 文件可能已损坏或受密码保护，请用 Excel / WPS 另存为无密码的 .xlsx 后重试');
     }
     if (data) {
       entries.set(name.replace(/\\/g, '/'), data);
@@ -227,12 +232,12 @@ function readZipEntries(buf) {
 function parseSharedStrings(xml) {
   if (!xml) return [];
   const strings = [];
-  const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/gi;
+  const siRe = /<(?:[\w-]+:)?si\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?si>/gi;
   let m;
   while ((m = siRe.exec(xml)) !== null) {
     const inner = m[1];
     const parts = [];
-    const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/gi;
+    const tRe = /<(?:[\w-]+:)?t\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?t>/gi;
     let tm;
     while ((tm = tRe.exec(inner)) !== null) {
       parts.push(decodeXmlEntities(tm[1]));
@@ -247,8 +252,8 @@ function parseSheetXml(xml, sharedStrings) {
   let maxRow = 0;
   let maxCol = 0;
 
-  // 提取所有行与单元格
-  const rowRe = /<row\b([^>]*)>([\s\S]*?)<\/row>/gi;
+  // 提取所有行与单元格（兼容默认与带命名空间前缀的 OpenXML，如 <x:row> / <x:c>）
+  const rowRe = /<(?:[\w-]+:)?row\b([^>]*)>([\s\S]*?)<\/(?:[\w-]+:)?row>/gi;
   let rm;
   let autoRow = 0;
   while ((rm = rowRe.exec(xml)) !== null) {
@@ -263,7 +268,7 @@ function parseSheetXml(xml, sharedStrings) {
     const colMap = rowMap.get(rowIdx);
 
     // 匹配自闭合或完整 <c> 单元格
-    const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gi;
+    const cellRe = /<(?:[\w-]+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[\w-]+:)?c>)/gi;
     let cm;
     let autoCol = 0;
     while ((cm = cellRe.exec(rowInner)) !== null) {
@@ -280,22 +285,22 @@ function parseSheetXml(xml, sharedStrings) {
 
       let val = '';
       if (cellType === 's') {
-        const vMatch = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(cInner);
+        const vMatch = /<(?:[\w-]+:)?v\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?v>/i.exec(cInner);
         if (vMatch) {
           const idx = parseInt(vMatch[1].trim(), 10);
           val = sharedStrings[idx] !== undefined ? sharedStrings[idx] : '';
         }
       } else if (cellType === 'inlineStr') {
         const parts = [];
-        const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/gi;
+        const tRe = /<(?:[\w-]+:)?t\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?t>/gi;
         let tm;
         while ((tm = tRe.exec(cInner)) !== null) parts.push(decodeXmlEntities(tm[1]));
         val = parts.join('');
       } else if (cellType === 'b') {
-        const vMatch = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(cInner);
+        const vMatch = /<(?:[\w-]+:)?v\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?v>/i.exec(cInner);
         val = vMatch && vMatch[1].trim() === '1' ? '是' : '否';
       } else {
-        const vMatch = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(cInner);
+        const vMatch = /<(?:[\w-]+:)?v\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?v>/i.exec(cInner);
         if (vMatch) val = decodeXmlEntities(vMatch[1]);
       }
 
@@ -305,7 +310,7 @@ function parseSheetXml(xml, sharedStrings) {
 
   // 解析合并单元格并自动向下/向右填充（仅对单列纵向合并或合理范围填充，避免大标题跨全行污染）
   const merges = [];
-  const mergeRe = /<mergeCell\b[^>]*\bref="([A-Z]+\d+):([A-Z]+\d+)"/gi;
+  const mergeRe = /<(?:[\w-]+:)?mergeCell\b[^>]*\bref="([A-Z]+\d+):([A-Z]+\d+)"/gi;
   let mm;
   while ((mm = mergeRe.exec(xml)) !== null) {
     const start = parseCellRef(mm[1]);
@@ -352,9 +357,9 @@ function parseXlsxBuffer(buf) {
   const wbXml = entries.get('xl/workbook.xml')?.toString('utf8') || '';
   const relsXml = entries.get('xl/_rels/workbook.xml.rels')?.toString('utf8') || '';
 
-  // 构建 rId -> Target 映射
+  // 构建 rId -> Target 映射（兼容自闭合或成对标签）
   const relMap = new Map();
-  const relRe = /<Relationship\b([^>]+)\/>/gi;
+  const relRe = /<(?:[\w-]+:)?Relationship\b([^>]+?)(?:\/>|>)/gi;
   let relM;
   while ((relM = relRe.exec(relsXml)) !== null) {
     const attrs = relM[1];
@@ -367,12 +372,12 @@ function parseXlsxBuffer(buf) {
   }
 
   const sheets = [];
-  const sheetRe = /<sheet\b([^>]+)\/>/gi;
+  const sheetRe = /<(?:[\w-]+:)?sheet\b([^>]+?)(?:\/>|>)/gi;
   let sm;
   while ((sm = sheetRe.exec(wbXml)) !== null) {
     const attrs = sm[1];
     const name = decodeXmlEntities(/\bname="([^"]+)"/i.exec(attrs)?.[1] || `Sheet${sheets.length + 1}`);
-    const rId = /\br:id="([^"]+)"/i.exec(attrs)?.[1];
+    const rId = /\b(?:[\w-]+:)?id="([^"]+)"/i.exec(attrs)?.[1];
     const targetPath = (rId && relMap.get(rId)) || `xl/worksheets/sheet${sheets.length + 1}.xml`;
     const sheetBuf = entries.get(targetPath);
     if (sheetBuf) {
@@ -716,20 +721,65 @@ function isNoiseRow(courseName, rawRow) {
   return false;
 }
 
+const MAX_FILE_BYTES = 30 * 1024 * 1024; // 30 MB 上限，避免误拖入超大非课表文件导致卡顿
+
+function findFallbackHeaderRow(grid) {
+  const limit = Math.min(15, grid.length);
+  let bestIdx = 0;
+  let bestCount = -1;
+  for (let r = 0; r < limit; r++) {
+    const count = (grid[r] || []).filter((v) => cleanText(v) !== '').length;
+    if (count > bestCount) {
+      bestCount = count;
+      bestIdx = r;
+    }
+  }
+  return bestIdx;
+}
+
 /**
- * 统一入口：解析文件并返回完整结构化课程、表头与映射信息（支持传入 customMapping 重解析）
+ * 统一入口：解析文件并返回完整结构化课程、表头与映射信息（支持传入 customMapping 与 headerRowOverride 重解析）
  */
-function parseCourseFile(filePath, customMapping = null) {
+function parseCourseFile(filePath, customMapping = null, headerRowOverride = null) {
   if (!filePath || !fs.existsSync(filePath)) {
     throw new Error('找不到所选文件，请重新选择');
   }
 
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    throw new Error(`无法读取文件信息：${err.message}`);
+  }
+  if (!stat.isFile()) {
+    throw new Error('请选择具体的选课表文件（暂不支持直接拖入文件夹）');
+  }
+  if (stat.size === 0) {
+    throw new Error('所选文件为空，请确认是否下载完整');
+  }
+  if (stat.size > MAX_FILE_BYTES) {
+    throw new Error(`文件过大（${(stat.size / 1024 / 1024).toFixed(1)} MB），仅支持 30 MB 以内的选课表格文件`);
+  }
+
   const ext = path.extname(filePath).toLowerCase();
-  const buf = fs.readFileSync(filePath);
+  let buf;
+  try {
+    buf = fs.readFileSync(filePath);
+  } catch (err) {
+    if (err && (err.code === 'EBUSY' || err.code === 'EACCES' || err.code === 'EPERM')) {
+      throw new Error('无法读取文件：该文件可能正被 Excel / WPS 占用，请先关闭表格软件或另存一份后再导入');
+    }
+    throw new Error(`读取文件失败：${err.message}`);
+  }
 
   // JSON 直接解析
   if (ext === '.json') {
-    const raw = JSON.parse(decodeTextSmart(buf));
+    let raw;
+    try {
+      raw = JSON.parse(decodeTextSmart(buf));
+    } catch (_) {
+      throw new Error('JSON 文件格式损坏，无法解析，请检查文件内容是否完整');
+    }
     const arr = Array.isArray(raw) ? raw : Array.isArray(raw.courses) ? raw.courses : [];
     if (arr.length === 0) throw new Error('JSON 文件中未找到有效的课程数组');
     const courses = arr
@@ -753,6 +803,10 @@ function parseCourseFile(filePath, customMapping = null) {
       }))
       .filter((c) => c['课程名称']);
 
+    if (courses.length === 0) {
+      throw new Error('JSON 中缺少「课程名称」字段，无法识别有效课程');
+    }
+
     return {
       ok: true,
       filePath,
@@ -764,24 +818,40 @@ function parseCourseFile(filePath, customMapping = null) {
       sheetsSummary: [{ name: 'JSON', count: courses.length }],
       skippedCount: arr.length - courses.length,
       stoppedCount: 0,
+      needsManualMapping: false,
       courses
     };
   }
 
   let sheets = [];
   let format = ext.toUpperCase().replace('.', '');
+  const isZipSig = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+  const isOle2Sig = buf.length >= 4 && buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0;
 
-  if (ext === '.xlsx' || (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04)) {
+  if (isZipSig) {
     format = 'XLSX';
     sheets = parseXlsxBuffer(buf);
+  } else if (isOle2Sig) {
+    if (ext === '.xlsx') {
+      throw new Error('该 .xlsx 文件已设置打开密码或加密保护，请先用 Excel / WPS 取消密码并另存为无密码 .xlsx 后再导入');
+    }
+    throw new Error('检测到旧版 Excel 97-2003 二进制 .xls 格式。请用 Excel 或 WPS 打开该文件并「另存为 .xlsx（或 .csv）」后再导入，即可完美解析。');
+  } else if (ext === '.xlsx') {
+    // 有些导出文件虽然叫 .xlsx，但实质上是 HTML 或 CSV
+    const text = decodeTextSmart(buf);
+    if (/<Workbook\b/i.test(text) && /<Worksheet\b/i.test(text)) {
+      format = 'XML-XLS';
+      sheets = parseSpreadsheetMlText(text);
+    } else if (/<table\b/i.test(text)) {
+      format = 'HTML-XLS';
+      sheets = parseHtmlTableText(text);
+    } else {
+      throw new Error('该文件不是有效的 .xlsx 格式，请用 Excel / WPS 打开后重新「另存为 .xlsx」再导入');
+    }
   } else if (ext === '.csv' || ext === '.tsv' || ext === '.txt') {
     format = 'CSV';
     sheets = parseCsvText(decodeTextSmart(buf));
   } else if (ext === '.xls' || ext === '.html' || ext === '.htm' || ext === '.xml') {
-    // 检查是否为古老二进制 OLE2 (.xls, D0 CF 11 E0)
-    if (buf.length >= 4 && buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0) {
-      throw new Error('检测到旧版 Excel 97-2003 二进制 .xls 格式。请用 Excel 或 WPS 打开该文件并「另存为 .xlsx（或 .csv）」后再导入，即可完美解析。');
-    }
     const text = decodeTextSmart(buf);
     if (/<Workbook\b/i.test(text) && /<Worksheet\b/i.test(text)) {
       format = 'XML-XLS';
@@ -797,10 +867,13 @@ function parseCourseFile(filePath, customMapping = null) {
     throw new Error(`暂不支持 ${ext || '未知'} 格式，请导入 .xlsx、.xls、.csv 或 .json 选课表`);
   }
 
+  const normalizedHeaderOverride = Number.isInteger(headerRowOverride) && headerRowOverride >= 0 ? headerRowOverride : null;
   const allCourses = [];
   const sheetsSummary = [];
   let primaryHeaders = [];
   let primaryMapping = {};
+  let primaryHeaderRowIdx = 0;
+  let primaryRowPreviews = [];
   let skippedCount = 0;
   let stoppedCount = 0;
 
@@ -808,8 +881,18 @@ function parseCourseFile(filePath, customMapping = null) {
     const grid = sheet.grid || [];
     if (grid.length < 2) continue;
 
-    const { headerRowIdx } = detectHeaderRow(grid);
-    if (headerRowIdx < 0) continue;
+    let headerRowIdx = normalizedHeaderOverride !== null && normalizedHeaderOverride < grid.length
+      ? normalizedHeaderOverride
+      : detectHeaderRow(grid).headerRowIdx;
+
+    if (headerRowIdx < 0) {
+      // 如果用户手动传入了映射但表头自动识别失败，回退至信息最丰富的候选行
+      if (customMapping) {
+        headerRowIdx = findFallbackHeaderRow(grid);
+      } else {
+        continue;
+      }
+    }
 
     const headers = grid[headerRowIdx].map((h, i) => cleanText(h) || `第${i + 1}列`);
     const dataRows = grid.slice(headerRowIdx + 1);
@@ -819,6 +902,11 @@ function parseCourseFile(filePath, customMapping = null) {
     if (primaryHeaders.length === 0) {
       primaryHeaders = headers;
       primaryMapping = effectiveMapping;
+      primaryHeaderRowIdx = headerRowIdx;
+      primaryRowPreviews = grid.slice(0, Math.min(12, grid.length)).map((r, idx) => ({
+        rowIndex: idx,
+        preview: r.map(cleanText).filter(Boolean).slice(0, 4).join(' / ').slice(0, 42) || '（空行）'
+      }));
     }
 
     const sheetCtx = inferSheetContext(sheet.name);
@@ -888,16 +976,62 @@ function parseCourseFile(filePath, customMapping = null) {
     }
   }
 
+  // 若未能自动识别出有效课程，但表格里确实有数据，返回手动列映射模式，让用户在弹窗中直接指定表头行与「课程名称」列
   if (allCourses.length === 0) {
-    throw new Error('未能从表格中识别出有效课程行，请确认表格包含「课程名称」等列，或尝试在弹窗中手动指定列映射。');
+    const firstNonEmptySheet = sheets.find((s) => (s.grid || []).length >= 2);
+    if (!firstNonEmptySheet) {
+      throw new Error('表格内容为空或行数不足，请确认选课表文件是否完整');
+    }
+
+    const grid = firstNonEmptySheet.grid;
+    const fallbackIdx = primaryHeaders.length > 0
+      ? primaryHeaderRowIdx
+      : (normalizedHeaderOverride !== null && normalizedHeaderOverride < grid.length
+        ? normalizedHeaderOverride
+        : findFallbackHeaderRow(grid));
+    const fallbackHeaders = primaryHeaders.length > 0
+      ? primaryHeaders
+      : (grid[fallbackIdx] || []).map((h, i) => cleanText(h) || `第${i + 1}列`);
+    const fallbackMapping = primaryHeaders.length > 0
+      ? primaryMapping
+      : buildColumnMapping(fallbackHeaders, grid.slice(fallbackIdx + 1));
+    const rowPreviews = primaryRowPreviews.length > 0
+      ? primaryRowPreviews
+      : grid.slice(0, Math.min(12, grid.length)).map((r, idx) => ({
+        rowIndex: idx,
+        preview: r.map(cleanText).filter(Boolean).slice(0, 4).join(' / ').slice(0, 42) || '（空行）'
+      }));
+
+    return {
+      ok: true,
+      needsManualMapping: true,
+      warning: '未能自动识别到有效课程行，请在下方选择正确的「表头所在行」与「课程名称」对应列。',
+      filePath,
+      fileName: path.basename(filePath),
+      format,
+      suggestedTitle: inferTitleFromFile(filePath, []),
+      headerRowIdx: fallbackIdx,
+      rowPreviews,
+      headers: fallbackHeaders,
+      mapping: fallbackMapping,
+      fieldDefs: FIELD_DEFS.map(({ key, label, required }) => ({ key, label, required })),
+      sheetsSummary: [{ name: firstNonEmptySheet.name, headerRow: fallbackIdx + 1, count: 0 }],
+      skippedCount,
+      stoppedCount,
+      courses: []
+    };
   }
 
   return {
     ok: true,
+    needsManualMapping: false,
+    warning: '',
     filePath,
     fileName: path.basename(filePath),
     format,
     suggestedTitle: inferTitleFromFile(filePath, allCourses),
+    headerRowIdx: primaryHeaderRowIdx,
+    rowPreviews: primaryRowPreviews,
     headers: primaryHeaders,
     mapping: primaryMapping,
     fieldDefs: FIELD_DEFS.map(({ key, label, required }) => ({ key, label, required })),

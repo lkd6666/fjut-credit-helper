@@ -1,13 +1,13 @@
 /**
- * 自定义高质感动画下拉选择组件（彻底替代丑陋的原生 <select>）
- * 支持弹簧展开动效、长列表内置搜索、键盘操作、视口边缘防裁切、单选勾选态
+ * 自定义高质感动画下拉选择组件（彻底替代原生 <select>）
+ * 支持弹簧展开动效、长列表内置搜索、键盘上下键与回车选择、滚动防飘移、视口边缘防裁切、完整销毁防泄漏
  */
 (function (root) {
   'use strict';
 
   const instances = new Set();
 
-  // 点击空白处或按 ESC 关闭所有展开的下拉面板
+  // 点击空白处关闭所有展开的下拉面板
   document.addEventListener('pointerdown', (e) => {
     for (const inst of instances) {
       if (inst.isOpen && !inst.el.contains(e.target) && !inst.popover.contains(e.target)) {
@@ -16,11 +16,31 @@
     }
   });
 
+  // 键盘事件：ESC 关闭、方向键/回车操作当前展开的下拉面板
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      for (const inst of instances) {
-        if (inst.isOpen) inst.close();
+    let openInst = null;
+    for (const inst of instances) {
+      if (inst.isOpen) {
+        openInst = inst;
+        break;
       }
+    }
+    if (!openInst) return;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      openInst.close();
+      openInst.trigger.focus();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      openInst.moveHighlight(1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      openInst.moveHighlight(-1);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      openInst.selectHighlighted();
     }
   });
 
@@ -30,7 +50,28 @@
     }
   });
 
+  // 外部容器滚动时自动重定位（若触发器已滚出可视区域则优雅关闭）
+  document.addEventListener('scroll', (e) => {
+    for (const inst of instances) {
+      if (!inst.isOpen) continue;
+      if (inst.popover.contains(e.target)) continue;
+      const rect = inst.trigger.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight || rect.width === 0) {
+        inst.close();
+      } else {
+        inst.positionPopover();
+      }
+    }
+  }, true);
+
   class CustomSelect {
+    static hasOpen() {
+      for (const inst of instances) {
+        if (inst.isOpen) return true;
+      }
+      return false;
+    }
+
     constructor(container, { options = [], value = '', placeholder = '请选择', searchable = false, size = 'md', onChange = null } = {}) {
       this.el = typeof container === 'string' ? document.querySelector(container) : container;
       this.options = options;
@@ -41,6 +82,8 @@
       this.onChange = onChange;
       this.isOpen = false;
       this.searchQuery = '';
+      this.filteredOptions = [];
+      this.highlightIdx = -1;
 
       this.el.classList.add('cselect', `cselect-${size}`);
       this.el.innerHTML = `
@@ -76,6 +119,13 @@
       this.trigger.addEventListener('click', (e) => {
         e.stopPropagation();
         this.toggle();
+      });
+
+      this.trigger.addEventListener('keydown', (e) => {
+        if (!this.isOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === ' ')) {
+          e.preventDefault();
+          this.open();
+        }
       });
 
       if (this.searchInput) {
@@ -115,6 +165,7 @@
     renderValue() {
       const found = this.options.find((o) => String(o.value) === String(this.value));
       this.valueSpan.textContent = found ? found.label : this.placeholder;
+      this.trigger.title = found ? found.label : this.placeholder;
       this.trigger.classList.toggle('has-filter', Boolean(found && found.value !== 'all' && found.value !== 'match' && this.size === 'sm'));
     }
 
@@ -122,18 +173,24 @@
       const filtered = this.searchQuery
         ? this.options.filter((o) => `${o.label} ${o.sub || ''}`.toLowerCase().includes(this.searchQuery))
         : this.options;
+      this.filteredOptions = filtered;
 
       if (filtered.length === 0) {
+        this.highlightIdx = -1;
         this.listEl.innerHTML = '<div class="cselect-empty">无匹配选项</div>';
         return;
       }
 
+      const selIdx = filtered.findIndex((o) => String(o.value) === String(this.value));
+      this.highlightIdx = selIdx >= 0 ? selIdx : 0;
+
       this.listEl.innerHTML = '';
-      for (const opt of filtered) {
+      filtered.forEach((opt, idx) => {
         const selected = String(opt.value) === String(this.value);
         const item = document.createElement('button');
         item.type = 'button';
-        item.className = `cselect-option ${selected ? 'selected' : ''}`;
+        item.className = `cselect-option ${selected ? 'selected' : ''} ${idx === this.highlightIdx ? 'focused' : ''}`;
+        item.dataset.optIdx = String(idx);
         item.innerHTML = `
           <div class="cselect-opt-text">
             <span class="cselect-opt-label">${escapeHtml(opt.label)}</span>
@@ -143,23 +200,51 @@
             <path d="M4.5 10.5L8.2 14.2L15.5 6.8" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         `;
+        item.addEventListener('mouseenter', () => {
+          this.setHighlight(idx, false);
+        });
         item.addEventListener('click', () => {
-          const changed = String(this.value) !== String(opt.value);
-          this.value = opt.value;
-          this.renderValue();
-          this.renderOptions();
-          this.close();
-          if (changed && typeof this.onChange === 'function') {
-            this.onChange(this.value, opt);
-          }
+          this.chooseOption(opt);
         });
         this.listEl.appendChild(item);
+      });
+    }
+
+    setHighlight(nextIdx, scrollIntoView = true) {
+      if (this.filteredOptions.length === 0) return;
+      const total = this.filteredOptions.length;
+      this.highlightIdx = ((nextIdx % total) + total) % total;
+      const items = this.listEl.querySelectorAll('.cselect-option');
+      items.forEach((el, i) => el.classList.toggle('focused', i === this.highlightIdx));
+      if (scrollIntoView && items[this.highlightIdx]) {
+        items[this.highlightIdx].scrollIntoView({ block: 'nearest' });
+      }
+    }
+
+    moveHighlight(delta) {
+      if (this.filteredOptions.length === 0) return;
+      this.setHighlight(this.highlightIdx + delta, true);
+    }
+
+    selectHighlighted() {
+      const opt = this.filteredOptions[this.highlightIdx];
+      if (opt) this.chooseOption(opt);
+    }
+
+    chooseOption(opt) {
+      const changed = String(this.value) !== String(opt.value);
+      this.value = opt.value;
+      this.renderValue();
+      this.renderOptions();
+      this.close();
+      if (changed && typeof this.onChange === 'function') {
+        this.onChange(this.value, opt);
       }
     }
 
     positionPopover() {
       const rect = this.trigger.getBoundingClientRect();
-      const popWidth = Math.max(rect.width, this.searchable ? 236 : 172);
+      const popWidth = Math.max(rect.width, this.searchable ? 248 : 178);
       const maxH = 310;
       const spaceBelow = window.innerHeight - rect.bottom - 16;
       const openUp = spaceBelow < 210 && rect.top > spaceBelow;
@@ -196,9 +281,11 @@
       this.el.classList.add('open');
       this.trigger.setAttribute('aria-expanded', 'true');
       this.popover.classList.add('open');
-      if (this.searchInput) {
-        requestAnimationFrame(() => this.searchInput.focus());
-      }
+      requestAnimationFrame(() => {
+        if (this.searchInput) this.searchInput.focus();
+        const selectedEl = this.listEl.querySelector('.cselect-option.selected');
+        if (selectedEl) selectedEl.scrollIntoView({ block: 'nearest' });
+      });
     }
 
     close() {
@@ -212,6 +299,14 @@
     toggle() {
       if (this.isOpen) this.close();
       else this.open();
+    }
+
+    destroy() {
+      this.close();
+      instances.delete(this);
+      if (this.popover && this.popover.parentNode) {
+        this.popover.parentNode.removeChild(this.popover);
+      }
     }
   }
 

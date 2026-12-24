@@ -8,7 +8,8 @@ contextBridge.exposeInMainWorld('fjutAPI', {
   exportDiagnostics: (payload) => ipcRenderer.invoke('diagnostics:export', payload),
 
   pickAndParseCatalog: () => ipcRenderer.invoke('catalog:pick-and-parse'),
-  parseCatalogPath: (filePath, customMapping) => ipcRenderer.invoke('catalog:parse-path', { filePath, customMapping }),
+  parseCatalogPath: (filePath, customMapping, headerRowOverride = null) =>
+    ipcRenderer.invoke('catalog:parse-path', { filePath, customMapping, headerRowOverride }),
   saveCustomCatalog: (payload) => ipcRenderer.invoke('catalog:save-custom', payload),
   resetDefaultCatalog: () => ipcRenderer.invoke('catalog:reset-default'),
   getPathForFile: (file) => webUtils.getPathForFile(file),

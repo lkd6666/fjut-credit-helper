@@ -138,7 +138,13 @@
       font-weight: 700;
       font-variant-numeric: tabular-nums;
       color: var(--brand);
-      margin-right: 4px;
+      margin-right: 2px;
+    }
+    .elapsed {
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      margin-right: 3px;
     }
     .hud-card.done .pct { color: var(--emerald); }
     .hud-card.paused .pct { color: var(--amber); }
@@ -165,8 +171,9 @@
       line-height: 1.45;
       overflow: hidden;
       display: -webkit-box;
-      -webkit-line-clamp: 2;
+      -webkit-line-clamp: 3;
       -webkit-box-orient: vertical;
+      word-break: break-word;
     }
 
     .bar-track {
@@ -230,6 +237,9 @@
       border-radius: 8px;
       line-height: 1.4;
       display: none;
+      max-height: 76px;
+      overflow-y: auto;
+      word-break: break-word;
     }
     .int-hint.show { display: block; }
 
@@ -276,8 +286,17 @@
           <span id="hud-title" class="step-title">正在初始化教务查询...</span>
         </div>
         <div class="head-right">
+          <span id="hud-elapsed" class="elapsed">00:00</span>
           <span id="hud-pct" class="pct">0%</span>
-          <button id="btn-browser" class="ico-btn" type="button" title="置顶教务浏览器">
+          <button id="btn-main" class="ico-btn" type="button" title="显示主窗口">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+              <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
+              <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+              <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
+            </svg>
+          </button>
+          <button id="btn-browser" class="ico-btn" type="button" title="置顶/唤回教务浏览器">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="3" y="4" width="18" height="16" rx="2.5" />
               <line x1="3" y1="9" x2="21" y2="9" />
@@ -298,7 +317,7 @@
       </div>
 
       <div class="steps" id="hud-steps">
-        <span data-s="1"><i></i>VPN</span>
+        <span data-s="1"><i></i><b id="hud-step1-label" style="font-weight:inherit;">VPN</b></span>
         <span data-s="2"><i></i>教务</span>
         <span data-s="3"><i></i>认证</span>
         <span data-s="4"><i></i>选课</span>
@@ -328,14 +347,69 @@
       5: '5/5 · 拉取成绩并统计'
     };
 
+    const DIRECT_STEP_TITLES = {
+      1: '1/5 · 校园网直连检测',
+      2: '2/5 · 校园网直连教务',
+      3: '3/5 · 统一身份认证',
+      4: '4/5 · 拉取选课名单',
+      5: '5/5 · 拉取成绩并统计'
+    };
+
+    const step1LabelEl = document.getElementById('hud-step1-label');
+    let currentRouteMode = 'webvpn';
+
+    function applyRouteMode(mode) {
+      if (mode === 'direct' || mode === 'webvpn') {
+        currentRouteMode = mode;
+        if (step1LabelEl) step1LabelEl.textContent = mode === 'direct' ? '直连' : 'VPN';
+      }
+    }
+
     const card = document.getElementById('hud-card');
     const titleEl = document.getElementById('hud-title');
     const descEl = document.getElementById('hud-desc');
     const pctEl = document.getElementById('hud-pct');
+    const elapsedEl = document.getElementById('hud-elapsed');
     const fillEl = document.getElementById('hud-fill');
     const intPanel = document.getElementById('int-panel');
     const intHint = document.getElementById('int-hint');
     const intAuto = document.getElementById('int-auto');
+
+    let startedAt = Date.now();
+    let elapsedTimer = null;
+    let isExpanded = false;
+
+    function formatElapsed(ms) {
+      const sec = Math.max(0, Math.floor(ms / 1000));
+      const m = String(Math.floor(sec / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      return `${m}:${s}`;
+    }
+
+    function startTimer() {
+      startedAt = Date.now();
+      elapsedEl.textContent = '00:00';
+      if (elapsedTimer) clearInterval(elapsedTimer);
+      elapsedTimer = setInterval(() => {
+        elapsedEl.textContent = formatElapsed(Date.now() - startedAt);
+      }, 1000);
+    }
+
+    function stopTimer() {
+      if (elapsedTimer) {
+        clearInterval(elapsedTimer);
+        elapsedTimer = null;
+      }
+    }
+
+    function syncHudHeight() {
+      requestAnimationFrame(() => {
+        const rect = card.getBoundingClientRect();
+        const neededH = Math.ceil(rect.height) + 18;
+        const targetW = isExpanded ? 396 : 364;
+        window.hudAPI.resizeHud({ width: targetW, height: neededH });
+      });
+    }
 
     function updateSteps(step, stepState) {
       document.querySelectorAll('#hud-steps span').forEach((el) => {
@@ -354,20 +428,45 @@
     });
 
     window.hudAPI.onUpdate((data) => {
-      if (data.type === 'progress') {
+      if (data.type === 'start') {
+        isExpanded = false;
+        applyRouteMode('webvpn');
+        if (step1LabelEl) step1LabelEl.textContent = '网络';
         card.classList.remove('paused', 'done');
         intPanel.classList.remove('show');
-        if (data.stepState === 'done') card.classList.add('done');
+        titleEl.textContent = '正在检测网络环境...';
+        descEl.textContent = data.silentMode
+          ? '静默查询中（优先尝试校园网直连）'
+          : '优先尝试校园网直连，查询完成后自动弹出结果页';
+        pctEl.textContent = '0%';
+        fillEl.style.width = '6%';
+        updateSteps(1, 'running');
+        startTimer();
+        syncHudHeight();
+      } else if (data.type === 'progress') {
+        isExpanded = false;
+        if (data.routeMode) applyRouteMode(data.routeMode);
+        card.classList.remove('paused', 'done');
+        intPanel.classList.remove('show');
+        if (data.stepState === 'done') {
+          card.classList.add('done');
+          stopTimer();
+        } else if (!elapsedTimer) {
+          startTimer();
+        }
+        const titles = currentRouteMode === 'direct' ? DIRECT_STEP_TITLES : STEP_TITLES;
         titleEl.textContent = data.stepState === 'done'
           ? '查询完成，正在打开结果页'
-          : (STEP_TITLES[data.step] || '正在查询学分...');
+          : (titles[data.step] || '正在查询学分...');
         if (data.text) descEl.textContent = data.text;
         if (typeof data.percent === 'number') {
           pctEl.textContent = `${Math.round(data.percent)}%`;
           fillEl.style.width = `${Math.max(4, Math.min(100, data.percent))}%`;
         }
         updateSteps(data.step || 0, data.stepState || 'running');
+        syncHudHeight();
       } else if (data.type === 'intervention') {
+        isExpanded = true;
         card.classList.remove('done');
         card.classList.add('paused');
         titleEl.textContent = data.title || '需要您手动操作';
@@ -384,12 +483,16 @@
         document.getElementById('act-skip').classList.toggle('hidden', !data.canSkip);
         intPanel.classList.add('show');
         updateSteps(data.step || 0, 'paused');
+        syncHudHeight();
       } else if (data.type === 'intervention-cleared') {
+        isExpanded = false;
         card.classList.remove('paused');
         intPanel.classList.remove('show');
+        syncHudHeight();
       }
     });
 
+    document.getElementById('btn-main').addEventListener('click', () => window.hudAPI.showMainWindow());
     document.getElementById('btn-browser').addEventListener('click', () => window.hudAPI.focusBrowser());
     document.getElementById('btn-cancel').addEventListener('click', () => window.hudAPI.cancelQuery());
     document.getElementById('act-continue').addEventListener('click', () => window.hudAPI.resolveIntervention('continue'));

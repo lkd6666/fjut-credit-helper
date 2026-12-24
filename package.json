@@ -1,6 +1,6 @@
 {
   "name": "fjut-credit-helper",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "福建理工大学公选课学分查询与智能选课推荐工具（Electron重构版）",
   "main": "electron/main.js",
   "author": "lkd6666",

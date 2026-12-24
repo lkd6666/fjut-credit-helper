@@ -169,7 +169,61 @@
   }
 
   /**
-   * 计算全部学分统计与明细
+   * 规范化课程唯一键（用于跨学期重修/重复选课去重）
+   */
+  function getCourseUniqueKey(course) {
+    const code = String(course['课程代码'] || '').trim().toUpperCase();
+    const name = String(course['课程名称'] || '').trim();
+    return code || (name ? `name:${name}` : '');
+  }
+
+  /**
+   * 将学年学期转为可比较的排序权重（越大越新）
+   */
+  function getTermSortWeight(course) {
+    const yearMatch = String(course['学年'] || '').match(/(\d{4})/);
+    const year = yearMatch ? parseInt(yearMatch[1], 10) : 0;
+    const semStr = String(course['学期'] || '').trim();
+    const sem = semStr === '1' || semStr === '3' ? 1 : semStr === '2' || semStr === '12' ? 2 : (parseInt(semStr, 10) || 0);
+    return year * 10 + sem;
+  }
+
+  /**
+   * 职业生涯规划特殊折算规则（原 1.0 学分按 2.0 学分核算）
+   */
+  function resolveEffectiveCredit(course) {
+    let credit = parseCredit(course['学分']);
+    const cname = String(course['课程名称'] || '');
+    let adjusted = false;
+    if ((cname.includes('大学生职业生涯规划') || cname.includes('就业指导')) && credit === 1.0) {
+      credit = 2.0;
+      adjusted = true;
+    }
+    return { credit, adjusted };
+  }
+
+  /**
+   * 为单条选课记录查找成绩（优先按学年学期精确匹配，再回退到课程总览）
+   */
+  function lookupCourseGrade(course, gradesMap) {
+    const code = String(course['课程代码'] || '').trim();
+    const name = String(course['课程名称'] || '').trim();
+    const xnm = String(course['学年'] || '').trim();
+    const xqm = String(course['学期'] || '').trim();
+
+    if (xnm && xqm) {
+      if (code && gradesMap[`term:${xnm}|${xqm}|${code}`]) {
+        return gradesMap[`term:${xnm}|${xqm}|${code}`];
+      }
+      if (name && gradesMap[`termName:${xnm}|${xqm}|${name}`]) {
+        return gradesMap[`termName:${xnm}|${xqm}|${name}`];
+      }
+    }
+    return (code && gradesMap[code]) || (name && gradesMap[`name:${name}`]) || null;
+  }
+
+  /**
+   * 计算全部学分统计与明细（支持重修/多次选课去重，避免同一门课重复叠加学分）
    */
   function analyzeCredits({ courses = [], gradesMap = {}, grade = '2024', aiTrainingPassed = false, aiTrainingOverride = null }) {
     const req = getRequirementByGrade(grade);
@@ -177,24 +231,27 @@
 
     const publicAll = [];
     const otherAll = [];
-    const passedPublic = [];
-    const failedPublic = [];
-    const pendingPublic = [];
-    let retakeCount = 0;
 
     for (const course of courses) {
-      const code = String(course['课程代码'] || '').trim();
-      const name = String(course['课程名称'] || '').trim();
-      const gradeInfo = (code && gradesMap[code]) || (name && gradesMap[`name:${name}`]) || null;
+      const gradeInfo = lookupCourseGrade(course, gradesMap);
       const isPub = isPublicElective(course);
+      const { credit: effCredit, adjusted: careerAdjusted } = isPub
+        ? resolveEffectiveCredit(course)
+        : { credit: parseCredit(course['学分']), adjusted: false };
 
       const enriched = {
         ...course,
+        _key: getCourseUniqueKey(course),
+        _termWeight: getTermSortWeight(course),
         _isPublic: isPub,
+        _effectiveCredit: effCredit,
+        _careerAdjusted: careerAdjusted,
         _grade: gradeInfo ? gradeInfo.grade : null,
         _passed: gradeInfo ? Boolean(gradeInfo.passed) : null,
         _retake: gradeInfo ? Boolean(gradeInfo.retake) : false,
         _hasGrade: Boolean(gradeInfo),
+        _duplicateIgnored: false,
+        _resolvedByRetake: false,
         _status: !gradeInfo
           ? 'pending'
           : gradeInfo.passed
@@ -206,20 +263,78 @@
 
       if (isPub) {
         publicAll.push(enriched);
-        if (enriched._hasGrade) {
-          if (enriched._passed) {
-            passedPublic.push(enriched);
-            if (enriched._retake) retakeCount++;
-          } else {
-            failedPublic.push(enriched);
-          }
-        } else {
-          pendingPublic.push(enriched);
-        }
       } else {
         otherAll.push(enriched);
       }
     }
+
+    // 同一门公选课可能因重修/多次选课出现多条记录：按课程唯一键去重核算，避免重复累加学分
+    const passedByKey = new Map();
+    const pendingByKey = new Map();
+    const failedByKey = new Map();
+    const passedKeys = new Set();
+
+    // 第一轮：收集所有已通过公选课（同课只保留最新一学期的一条计分）
+    for (const c of publicAll) {
+      if (c._hasGrade && c._passed) {
+        const key = c._key || `idx_${passedByKey.size}`;
+        passedKeys.add(key);
+        const existing = passedByKey.get(key);
+        if (!existing) {
+          passedByKey.set(key, c);
+        } else if (c._termWeight >= existing._termWeight) {
+          existing._duplicateIgnored = true;
+          c._retake = existing._retake || c._retake;
+          if (c._retake) c._status = 'retake';
+          passedByKey.set(key, c);
+        } else {
+          c._duplicateIgnored = true;
+        }
+      }
+    }
+
+    // 第二轮：若某门课后续已通过，其历史挂科/重复选课记录标记为已重修通过，不再误报不合格或待出分
+    for (const c of publicAll) {
+      const key = c._key;
+      if (c._hasGrade && c._passed) continue;
+
+      if (key && passedKeys.has(key)) {
+        c._resolvedByRetake = true;
+        const winCourse = passedByKey.get(key);
+        if (winCourse && c._hasGrade && !c._passed) {
+          winCourse._retake = true;
+          winCourse._status = 'retake';
+        }
+        continue;
+      }
+
+      if (!c._hasGrade) {
+        const pKey = key || `pending_${pendingByKey.size}`;
+        const existing = pendingByKey.get(pKey);
+        if (!existing || c._termWeight >= existing._termWeight) {
+          if (existing) existing._duplicateIgnored = true;
+          pendingByKey.set(pKey, c);
+        } else {
+          c._duplicateIgnored = true;
+        }
+      } else {
+        const fKey = key || `failed_${failedByKey.size}`;
+        const existing = failedByKey.get(fKey);
+        if (!existing || c._termWeight >= existing._termWeight) {
+          if (existing) existing._duplicateIgnored = true;
+          failedByKey.set(fKey, c);
+        } else {
+          c._duplicateIgnored = true;
+        }
+      }
+    }
+
+    // 若某门课此前挂科、当前学期正在重修（待出分），仍保留在待出分中并标明曾未通过
+    const passedPublic = Array.from(passedByKey.values());
+    const pendingPublic = Array.from(pendingByKey.values());
+    const failedPublic = Array.from(failedByKey.values()).filter((c) => !c._key || !pendingByKey.has(c._key));
+    const retakeCount = passedPublic.filter((c) => c._retake).length;
+    const duplicateIgnoredCount = publicAll.filter((c) => c._duplicateIgnored).length;
 
     // 统计合格公选课学分（含大学生职业生涯规划特殊折算规则）
     const moduleBuckets = {}; // rawModuleName -> { credit, courses[] }
@@ -228,18 +343,8 @@
 
     for (const course of passedPublic) {
       const rawModule = String(course['课程归属'] || '未分类模块').trim() || '未分类模块';
-      let credit = parseCredit(course['学分']);
-      const cname = String(course['课程名称'] || '');
-      let adjusted = false;
-
-      if ((cname.includes('大学生职业生涯规划') || cname.includes('就业指导')) && credit === 1.0) {
-        credit = 2.0;
-        careerPlanningAdjusted = true;
-        adjusted = true;
-      }
-
-      course._effectiveCredit = credit;
-      course._careerAdjusted = adjusted;
+      const credit = course._effectiveCredit;
+      if (course._careerAdjusted) careerPlanningAdjusted = true;
 
       if (!moduleBuckets[rawModule]) {
         moduleBuckets[rawModule] = { credit: 0, courses: [] };
@@ -251,7 +356,7 @@
 
     const aiTrainingCredit = effectiveAiPassed ? 2.0 : 0.0;
     const totalCredits = +(pureCourseCredits + aiTrainingCredit).toFixed(2);
-    const pendingCredits = +pendingPublic.reduce((s, c) => s + parseCredit(c['学分']), 0).toFixed(2);
+    const pendingCredits = +pendingPublic.reduce((s, c) => s + c._effectiveCredit, 0).toFixed(2);
     const failedCredits = +failedPublic.reduce((s, c) => s + parseCredit(c['学分']), 0).toFixed(2);
 
     // 核算必修模块
@@ -314,6 +419,7 @@
       failedPublic,
       pendingPublic,
       retakeCount,
+      duplicateIgnoredCount,
       pureCourseCredits,
       aiTrainingCredit,
       aiTrainingDetected: Boolean(aiTrainingPassed),
@@ -335,9 +441,9 @@
   }
 
   /**
-   * 基于 2026-2027学年第二学期全校通识选修课可选课程 生成智能推荐
+   * 基于当前激活的选课表生成智能推荐
    */
-  function generateRecommendations({ catalog = [], analysis = null, grade = '2024', onlyMatchGrade = true }) {
+  function generateRecommendations({ catalog = [], analysis = null, grade = '2024', onlyMatchGrade = true, catalogTitle = '' }) {
     const passedCodes = new Set();
     const passedNames = new Set();
     const pendingCodes = new Set();
@@ -410,7 +516,7 @@
         }
       } else {
         priority = 1;
-        reason = '2026-2027-2 可选课程';
+        reason = catalogTitle ? `${catalogTitle} 可选课程` : '本学期可选通识课程';
       }
 
       if (isFailed && !isPassed) {
@@ -463,7 +569,7 @@
   /**
    * 生成可复制的纯文本学分统计报告
    */
-  function buildTextReport(analysis) {
+  function buildTextReport(analysis, catalogTitle = '全校通识选修课可选课程') {
     if (!analysis) return '';
     const lines = [];
     lines.push('================================================');
@@ -472,6 +578,12 @@
     lines.push('');
     lines.push(`【总学分】 ${analysis.totalCredits.toFixed(1)} / ${analysis.requiredTotal.toFixed(1)} 学分 (${analysis.totalDeficit === 0 ? '已达标' : `还差 ${analysis.totalDeficit.toFixed(1)} 学分`})`);
     lines.push(`  - 合格公选课：${analysis.passedPublic.length} 门，共 ${analysis.pureCourseCredits.toFixed(1)} 学分`);
+    if (analysis.careerPlanningAdjusted) {
+      lines.push('  - 注：大学生职业生涯规划/就业指导已按培养方案折算为 2.0 学分');
+    }
+    if (analysis.duplicateIgnoredCount > 0) {
+      lines.push(`  - 注：已自动合并 ${analysis.duplicateIgnoredCount} 条同课程重复/重修选课记录，避免重复计分`);
+    }
     if (analysis.aiTrainingCredit > 0) {
       lines.push(`  - 人工智能综合能力提升培训：+${analysis.aiTrainingCredit.toFixed(1)} 学分`);
     }
@@ -497,11 +609,11 @@
       lines.push('');
       lines.push('【不合格课程提醒】');
       for (const c of analysis.failedPublic) {
-        lines.push(`  * ${c['课程名称']}（${c['学分']}学分，成绩：${c._grade || '未知'}）`);
+        lines.push(`  * ${c['课程名称']}（${parseCredit(c['学分']).toFixed(1)}学分，成绩：${c._grade || '未知'}）`);
       }
     }
     lines.push('');
-    lines.push(`【结论】 ${analysis.allSatisfied ? '恭喜！您的公选课总学分及各必修模块均已全部达标。' : '仍有未达标项，请结合「2026-2027学年第二学期全校通识选修课可选课程」优先补齐所缺模块与学分。'}`);
+    lines.push(`【结论】 ${analysis.allSatisfied ? '恭喜！您的公选课总学分及各必修模块均已全部达标。' : `仍有未达标项，请结合「${catalogTitle}」优先补齐所缺模块与学分。`}`);
     return lines.join('\n');
   }
 

@@ -1,18 +1,33 @@
 /**
  * 福建理工大学教务系统高稳内置浏览器抓取引擎
  * - 100% 基于 Electron 原生 BrowserWindow（复用界面内核，零额外体积、零驱动下载、零外部浏览器端口冲突）
- * - 基于 dom-ready + 轮询感知替代慢速 did-finish-load，彻底解决 WebVPN 静态资源慢导致的假超时
+ * - 支持「校园网直连 / WebVPN」智能双通道：优先探测校内教务直连（jwxt.fjut.edu.cn + nids.fjut.edu.cn），
+ *   连得上则跳过 WebVPN 极速直连，连不上自动无缝回退 WebVPN 通道
+ * - 基于 dom-ready + 轮询感知替代慢速 did-finish-load，彻底解决静态资源慢导致的假超时
  * - 深度联动左下角置顶悬浮进度窗（HUD）：查询期间收起主窗口，实时推送步骤进度；遇验证码/滑块/弹窗/异常时在 HUD 就地展开操作条，完成后自动恢复主窗口结果页
  */
-const { BrowserWindow, session } = require('electron');
+const { BrowserWindow, session, net } = require('electron');
 const CreditLogic = require('../renderer/creditLogic');
 
-const URLS = {
-  webvpnLogin: 'https://webvpn.fjut.edu.cn/users/sign_in',
-  webvpnHome: 'https://webvpn.fjut.edu.cn/',
-  jwxtSso: 'https://jwxt-443.webvpn.fjut.edu.cn/sso/jziotlogin',
-  courseList: 'https://jwxt-443.webvpn.fjut.edu.cn/jwglxt/xkcx/xkmdcx_cxXkmdcxIndex.html?gnmkdm=N255010&layout=default',
-  gradeList: 'https://jwxt-443.webvpn.fjut.edu.cn/jwglxt/cjcx/cjcx_cxDgXscj.html?gnmkdm=N305005&layout=default'
+const ROUTE_URLS = {
+  direct: {
+    mode: 'direct',
+    label: '校园网直连',
+    webvpnLogin: 'https://webvpn.fjut.edu.cn/users/sign_in',
+    webvpnHome: 'https://webvpn.fjut.edu.cn/',
+    jwxtSso: 'https://jwxt.fjut.edu.cn/sso/jziotlogin',
+    courseList: 'https://jwxt.fjut.edu.cn/jwglxt/xkcx/xkmdcx_cxXkmdcxIndex.html?gnmkdm=N255010&layout=default',
+    gradeList: 'https://jwxt.fjut.edu.cn/jwglxt/cjcx/cjcx_cxDgXscj.html?gnmkdm=N305005&layout=default'
+  },
+  webvpn: {
+    mode: 'webvpn',
+    label: 'WebVPN 通道',
+    webvpnLogin: 'https://webvpn.fjut.edu.cn/users/sign_in',
+    webvpnHome: 'https://webvpn.fjut.edu.cn/',
+    jwxtSso: 'https://jwxt-443.webvpn.fjut.edu.cn/sso/jziotlogin',
+    courseList: 'https://jwxt-443.webvpn.fjut.edu.cn/jwglxt/xkcx/xkmdcx_cxXkmdcxIndex.html?gnmkdm=N255010&layout=default',
+    gradeList: 'https://jwxt-443.webvpn.fjut.edu.cn/jwglxt/cjcx/cjcx_cxDgXscj.html?gnmkdm=N305005&layout=default'
+  }
 };
 
 const PARTITION = 'persist:fjut-jwxt';
@@ -30,6 +45,22 @@ function stripHtml(val) {
     .trim();
 }
 
+function formatNetError(errorCode, errorDescription) {
+  const desc = String(errorDescription || '').toUpperCase();
+  if (desc.includes('ERR_INTERNET_DISCONNECTED') || errorCode === -106) return '当前设备未连接网络，请检查网络连接';
+  if (desc.includes('ERR_NAME_NOT_RESOLVED') || errorCode === -105) return '无法解析学校域名，请检查网络或 DNS 设置';
+  if (desc.includes('ERR_PROXY_CONNECTION_FAILED') || errorCode === -130) return '系统代理连接失败，请检查是否开启了已失效的代理工具';
+  if (desc.includes('ERR_CONNECTION_TIMED_OUT') || desc.includes('ERR_TIMED_OUT') || errorCode === -118 || errorCode === -7) {
+    return '连接学校服务器超时（选课高峰期可能较慢，可稍后重试）';
+  }
+  if (desc.includes('ERR_CONNECTION_RESET') || desc.includes('ERR_CONNECTION_CLOSED') || errorCode === -101) {
+    return '与学校服务器的连接被意外断开，请点击重试';
+  }
+  if (desc.includes('ERR_CONNECTION_REFUSED') || errorCode === -102) return '目标服务拒绝连接，学校系统可能正在维护中';
+  if (desc.includes('ERR_SSL') || desc.includes('ERR_CERT')) return 'HTTPS 安全证书校验异常，请检查系统时间或网络环境';
+  return errorDescription ? `网络异常（${errorDescription}）` : '页面加载超时，请检查网络连接';
+}
+
 class CrawlerCancelledError extends Error {
   constructor(message = '用户中止了查询') {
     super(message);
@@ -45,9 +76,115 @@ class FjutCrawler {
     this.authWin = null;
     this.isRunning = false;
     this.cancelled = false;
+    this.silentMode = false;
+    this.activeRoute = 'webvpn';
+    this.urls = ROUTE_URLS.webvpn;
     this.lastUsername = '';
     this.pendingIntervention = null;
     this.isQuitting = false;
+  }
+
+  setRoute(mode) {
+    this.activeRoute = mode === 'direct' ? 'direct' : 'webvpn';
+    this.urls = ROUTE_URLS[this.activeRoute];
+    return this.urls;
+  }
+
+  /**
+   * 单次轻量 HTTP 探测（使用 Electron Chromium 原生 net.request，天然兼容校内老 TLS 重协商与系统代理）
+   */
+  probeHttpEndpoint(url, timeoutMs = 2600) {
+    return new Promise((resolve) => {
+      if (!net || typeof net.request !== 'function') {
+        resolve({ ok: false, reason: 'net 模块不可用' });
+        return;
+      }
+      let settled = false;
+      const done = (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      };
+
+      let req;
+      try {
+        req = net.request({ method: 'GET', url, redirect: 'manual' });
+      } catch (err) {
+        done({ ok: false, reason: err?.message || '发起探测失败' });
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        try { req.abort(); } catch (_) {}
+        done({ ok: false, reason: '连接超时' });
+      }, timeoutMs);
+
+      req.on('redirect', (statusCode, _method, redirectUrl) => {
+        try { req.abort(); } catch (_) {}
+        done({ ok: true, statusCode, redirectUrl: String(redirectUrl || '') });
+      });
+
+      req.on('response', (res) => {
+        const statusCode = res.statusCode || 0;
+        const locHeader = res.headers && res.headers.location;
+        const location = Array.isArray(locHeader) ? (locHeader[0] || '') : String(locHeader || '');
+        try { req.abort(); } catch (_) {}
+        done({ ok: statusCode >= 200 && statusCode < 400, statusCode, redirectUrl: location });
+      });
+
+      req.on('error', (err) => {
+        done({ ok: false, reason: formatNetError(null, err?.message || '') });
+      });
+
+      try {
+        req.end();
+      } catch (err) {
+        done({ ok: false, reason: err?.message || '发送探测失败' });
+      }
+    });
+  }
+
+  /**
+   * 探测是否可直连校园网教务系统（jwxt.fjut.edu.cn + nids.fjut.edu.cn）
+   * 排除外网劫持、WebVPN 重定向与 4xx/5xx 拦截，避免误判
+   */
+  async probeCampusDirect(timeoutMs = 2800) {
+    const startTs = Date.now();
+    const isValidFjutTarget = (targetUrl) => {
+      if (!targetUrl) return true;
+      try {
+        const u = new URL(targetUrl);
+        if (u.hostname.includes('webvpn.fjut.edu.cn')) return false;
+        return u.hostname === 'jwxt.fjut.edu.cn' || u.hostname === 'nids.fjut.edu.cn' || u.hostname.endsWith('.fjut.edu.cn');
+      } catch (_) {
+        // 相对路径（如 /jwglxt/...）视为同域合法跳转
+        return targetUrl.startsWith('/');
+      }
+    };
+
+    const jwxtRes = await this.probeHttpEndpoint(ROUTE_URLS.direct.jwxtSso, timeoutMs);
+    if (!jwxtRes.ok) {
+      return { reachable: false, ms: Date.now() - startTs, reason: jwxtRes.reason || `HTTP ${jwxtRes.statusCode || '异常'}` };
+    }
+    if (!isValidFjutTarget(jwxtRes.redirectUrl)) {
+      return { reachable: false, ms: Date.now() - startTs, reason: '被重定向至 WebVPN 或外部认证页' };
+    }
+
+    // 若教务 SSO 跳转到统一身份认证（nids.fjut.edu.cn），顺手确认统一认证同样可直连
+    const nextUrl = jwxtRes.redirectUrl && jwxtRes.redirectUrl.includes('nids.fjut.edu.cn')
+      ? jwxtRes.redirectUrl
+      : 'https://nids.fjut.edu.cn/authserver/login';
+    const remainMs = Math.max(1200, timeoutMs - (Date.now() - startTs));
+    const authRes = await this.probeHttpEndpoint(nextUrl, remainMs);
+    if (!authRes.ok) {
+      return { reachable: false, ms: Date.now() - startTs, reason: `统一认证不可直连（${authRes.reason || '超时'}）` };
+    }
+    if (!isValidFjutTarget(authRes.redirectUrl)) {
+      return { reachable: false, ms: Date.now() - startTs, reason: '统一认证被重定向至校外通道' };
+    }
+
+    return { reachable: true, ms: Date.now() - startTs };
   }
 
   setQuitting(val) {
@@ -68,7 +205,7 @@ class FjutCrawler {
   }
 
   progress(percent, text, step = 0, stepState = 'running') {
-    const payload = { percent, text, step, stepState };
+    const payload = { percent, text, step, stepState, routeMode: this.activeRoute };
     this.sendToMain('crawler:progress', payload);
     if (this.hudHooks.onProgress) this.hudHooks.onProgress(payload);
   }
@@ -83,7 +220,7 @@ class FjutCrawler {
       : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
     return raw
       .replace(/\sElectron\/[^\s]+/g, '')
-      .replace(/\sfjut-credit-query\/[^\s]+/g, '')
+      .replace(/\sfjut-credit-(?:helper|query)\/[^\s]+/gi, '')
       .replace(/\s福建理工大学[^\s]+/g, '');
   }
 
@@ -132,6 +269,9 @@ class FjutCrawler {
         e.preventDefault();
         this.authWin.hide();
         this.sendToMain('browser:visibility', { visible: false });
+        if (this.pendingIntervention) {
+          this.log('教务浏览器窗口已隐藏，可点击左下角悬浮窗右上角窗口图标随时重新打开', 'warn');
+        }
       }
     });
 
@@ -155,11 +295,18 @@ class FjutCrawler {
     }
   }
 
-  openOrFocusBrowser() {
+  async openOrFocusBrowser(networkMode = 'auto') {
     const win = this.ensureAuthWindow(false);
     const cur = win.webContents.getURL();
     if (!cur || cur === 'about:blank') {
-      win.loadURL(URLS.webvpnLogin).catch(() => {});
+      let targetUrl = ROUTE_URLS.webvpn.webvpnLogin;
+      if (networkMode === 'direct') {
+        targetUrl = ROUTE_URLS.direct.jwxtSso;
+      } else if (networkMode !== 'webvpn') {
+        const probe = await this.probeCampusDirect(2000).catch(() => ({ reachable: false }));
+        targetUrl = probe.reachable ? ROUTE_URLS.direct.jwxtSso : ROUTE_URLS.webvpn.webvpnLogin;
+      }
+      win.loadURL(targetUrl).catch(() => {});
     }
     this.showAuthWindow();
     return { visible: true };
@@ -206,12 +353,15 @@ class FjutCrawler {
 
   /**
    * 极速高稳页面加载：监听 dom-ready（无需傻等慢图片/第三方资源完成 did-finish-load），
-   * 自动忽略重定向产生的 ERR_ABORTED (-3)，大幅降低超时率！
+   * 自动忽略重定向产生的 ERR_ABORTED (-3)，并区分旧页面残留与真实超时
    */
   async loadUrlSafe(url, timeoutMs = 32000) {
     this.checkCancelled();
     const win = this.ensureAuthWindow(false);
     const wc = win.webContents;
+    const prevUrl = wc.getURL() || '';
+    let targetPath = '';
+    try { targetPath = new URL(url).pathname; } catch (_) {}
 
     return new Promise((resolve) => {
       let settled = false;
@@ -243,7 +393,12 @@ class FjutCrawler {
 
       const onFail = (_, errorCode, errorDescription, validatedURL, isMainFrame) => {
         if (!isMainFrame || errorCode === -3) return;
-        finish({ ok: false, errorCode, errorDescription, url: validatedURL || url });
+        finish({
+          ok: false,
+          errorCode,
+          errorDescription: formatNetError(errorCode, errorDescription),
+          url: validatedURL || url
+        });
       };
 
       wc.on('dom-ready', onDomReady);
@@ -251,17 +406,18 @@ class FjutCrawler {
       wc.on('did-fail-load', onFail);
 
       timer = setTimeout(() => {
-        // 超时前最后检查页面是否实际已经渲染出 DOM
-        if (wc.getURL() && wc.getURL() !== 'about:blank') {
-          finish({ ok: true, url: wc.getURL(), softTimeout: true });
+        const curUrl = wc.getURL() || '';
+        const navigated = curUrl && curUrl !== 'about:blank' && (curUrl !== prevUrl || (targetPath && curUrl.includes(targetPath)));
+        if (navigated && !wc.isLoadingMainFrame()) {
+          finish({ ok: true, url: curUrl, softTimeout: true });
         } else {
-          finish({ ok: false, timeout: true, errorDescription: '页面加载超时，请检查网络连接', url });
+          finish({ ok: false, timeout: true, errorDescription: formatNetError(-118, 'ERR_CONNECTION_TIMED_OUT'), url });
         }
       }, timeoutMs);
 
       win.loadURL(url).catch((err) => {
         if (err && (err.code === 'ERR_ABORTED' || err.errno === -3)) return;
-        finish({ ok: false, errorDescription: err?.message || '页面加载失败', url });
+        finish({ ok: false, errorDescription: formatNetError(err?.errno, err?.code || err?.message), url });
       });
     });
   }
@@ -314,6 +470,10 @@ class FjutCrawler {
         this.pendingIntervention = null;
         this.sendToMain('crawler:intervention-cleared', { id, action: result.action });
         if (this.hudHooks.onInterventionCleared) this.hudHooks.onInterventionCleared({ id, action: result.action });
+        // 静默模式下用户完成人工操作后，自动重新隐身浏览器窗口
+        if (this.silentMode && result.action !== 'cancel') {
+          this.hideAuthWindow();
+        }
         resolve(result);
       };
 
@@ -373,7 +533,12 @@ class FjutCrawler {
           return rect.width > 0 && rect.height > 0;
         };
 
-        if (href.includes('jwxt-443.webvpn.fjut.edu.cn') || href.includes('nids-443.webvpn.fjut.edu.cn')) {
+        if (
+          href.includes('jwxt-443.webvpn.fjut.edu.cn') ||
+          href.includes('nids-443.webvpn.fjut.edu.cn') ||
+          href.includes('jwxt.fjut.edu.cn') ||
+          href.includes('nids.fjut.edu.cn')
+        ) {
           return { status: 'past-webvpn', href, title };
         }
 
@@ -423,14 +588,20 @@ class FjutCrawler {
           return rect.width > 0 && rect.height > 0;
         };
 
-        if (href.includes('jwxt-443.webvpn.fjut.edu.cn/jwglxt')) {
+        const isJwxtHost = href.includes('jwxt-443.webvpn.fjut.edu.cn') || href.includes('jwxt.fjut.edu.cn');
+        const isLocalLogin = href.includes('login_slogin.html');
+
+        if (isJwxtHost && href.includes('/jwglxt') && !isLocalLogin) {
           return { status: 'jwxt-ready', href, title };
         }
         if (href.includes('webvpn.fjut.edu.cn/users/sign_in')) {
           return { status: 'need-webvpn', href, title };
         }
 
-        const isAuthPage = href.includes('authserver') || href.includes('nids-443.webvpn.fjut.edu.cn');
+        const isAuthPage =
+          href.includes('authserver') ||
+          href.includes('nids-443.webvpn.fjut.edu.cn') ||
+          href.includes('nids.fjut.edu.cn');
 
         const sliderDiv = document.querySelector('#sliderCaptchaDiv');
         const sliderGeneric = document.querySelector('.captcha-slider, .slider-verify, .nc_wrapper, .tcaptcha-transform');
@@ -464,13 +635,30 @@ class FjutCrawler {
           if (hasPwdInputs) return { status: 'login-form', href, title, pwdVisible };
         }
 
-        if (href.includes('jwxt-443.webvpn.fjut.edu.cn') && !href.includes('authserver')) {
+        if (isJwxtHost && !href.includes('authserver') && !isLocalLogin) {
           return { status: 'jwxt-redirecting', href, title };
         }
 
         return { status: 'unknown', href, title };
       })()
     `, { status: 'unknown', href: '', title: '' });
+  }
+
+  async extractJwxtStudentName() {
+    return await this.safeExec(`
+      (() => {
+        try {
+          const selectors = ['.media-heading', '#xhxm', '.navbar-right .dropdown-toggle', '.user-name'];
+          for (const sel of selectors) {
+            const el = document.querySelector(sel);
+            if (!el) continue;
+            const txt = (el.innerText || '').replace(/\\s+/g, ' ').replace(/(同学|欢迎您|您好|退出|注销)/g, '').trim();
+            if (txt && txt.length >= 2 && txt.length <= 20) return txt;
+          }
+        } catch (e) {}
+        return '';
+      })()
+    `, '');
   }
 
   async inspectJwxtQueryPage() {
@@ -487,7 +675,12 @@ class FjutCrawler {
         };
 
         if (href.includes('webvpn.fjut.edu.cn/users/sign_in')) return { status: 'need-webvpn', href, title };
-        if (href.includes('authserver/login') || href.includes('nids-443.webvpn.fjut.edu.cn')) return { status: 'need-auth', href, title };
+        if (
+          href.includes('authserver/login') ||
+          href.includes('nids-443.webvpn.fjut.edu.cn') ||
+          href.includes('nids.fjut.edu.cn') ||
+          href.includes('login_slogin.html')
+        ) return { status: 'need-auth', href, title };
 
         const modals = Array.from(document.querySelectorAll('.bootbox.modal, .modal.in, .modal.show, .layui-layer, .ui-dialog'));
         for (const m of modals) {
@@ -523,7 +716,7 @@ class FjutCrawler {
 
     while (true) {
       this.checkCancelled();
-      const loadRes = await this.loadUrlSafe(URLS.webvpnLogin, 32000);
+      const loadRes = await this.loadUrlSafe(this.urls.webvpnLogin, 32000);
       if (!loadRes.ok) {
         const res = await this.requestIntervention({
           step: 1,
@@ -592,7 +785,7 @@ class FjutCrawler {
           needIntervention = {
             kind: 'login-error',
             title: 'WebVPN 登录失败',
-            message: '请在浏览器窗口中核对学号或密码后手动登录。',
+            message: '请在浏览器窗口中重新核对并输入正确密码登录，或点击「中止」返回主界面修改保存的密码。',
             hintText: state.errorText
           };
           break;
@@ -626,45 +819,73 @@ class FjutCrawler {
     }
   }
 
-  async step2EnterJwxt() {
-    this.progress(32, '正在跳转教务管理系统...', 2, 'running');
-    this.log('Step 2: 跳转教务管理系统...');
+  async step2EnterJwxt({ allowFallbackToWebvpn = false } = {}) {
+    const isDirect = this.activeRoute === 'direct';
+    this.progress(isDirect ? 25 : 32, isDirect ? '正在通过校园网直连教务系统...' : '正在跳转教务管理系统...', 2, 'running');
+    this.log(`Step 2: ${isDirect ? '校园网直连' : '通过 WebVPN 跳转'}教务管理系统（${this.urls.jwxtSso}）...`);
 
     while (true) {
       this.checkCancelled();
       const cur = this.getCurrentURL();
-      if (cur.includes('jwxt-443.webvpn.fjut.edu.cn/jwglxt') || cur.includes('authserver/login') || cur.includes('nids-443.webvpn.fjut.edu.cn')) {
-        return;
+      const matchesActiveDomain = isDirect
+        ? (cur.includes('jwxt.fjut.edu.cn') || cur.includes('nids.fjut.edu.cn'))
+        : (cur.includes('jwxt-443.webvpn.fjut.edu.cn') || cur.includes('nids-443.webvpn.fjut.edu.cn'));
+
+      if (matchesActiveDomain && (cur.includes('/jwglxt') || cur.includes('authserver/login')) && !cur.includes('login_slogin.html')) {
+        return { fallbackToWebvpn: false };
       }
 
-      const jwxtHref = await this.safeExec(`
-        (() => {
-          const a = document.querySelector('a[href*="jwxt"][href*="jziotlogin"], a[href*="jwxt-443.webvpn.fjut.edu.cn"]');
-          return a ? a.href : '';
-        })()
-      `, '');
+      let targetHref = this.urls.jwxtSso;
+      if (!isDirect) {
+        const jwxtHref = await this.safeExec(`
+          (() => {
+            const a = document.querySelector('a[href*="jwxt"][href*="jziotlogin"], a[href*="jwxt-443.webvpn.fjut.edu.cn"]');
+            return a ? a.href : '';
+          })()
+        `, '');
+        if (jwxtHref) targetHref = jwxtHref;
+      }
 
-      const loadRes = await this.loadUrlSafe(jwxtHref || URLS.jwxtSso, 32000);
+      const loadRes = await this.loadUrlSafe(targetHref, isDirect ? 16000 : 32000);
+
+      // 在自动检测模式下，若校园网直连实际访问失败或被学校网关退回 WebVPN，自动无缝切换至 WebVPN 通道
+      if (isDirect && allowFallbackToWebvpn) {
+        const nowUrl = this.getCurrentURL();
+        if (!loadRes.ok || nowUrl.includes('webvpn.fjut.edu.cn')) {
+          this.log(`校园网直连未能打开教务系统（${loadRes.errorDescription || '已重定向至校外通道'}），自动切换为 WebVPN 通道...`, 'warn');
+          return { fallbackToWebvpn: true };
+        }
+      }
 
       // 给 SSO 多跳重定向留出轮询稳定窗口（最多 12 秒）
       const start = Date.now();
       while (Date.now() - start < 12000) {
         this.checkCancelled();
         const st = await this.inspectAuthServerState();
+        if (isDirect && allowFallbackToWebvpn && st.status === 'need-webvpn') {
+          this.log('检测到教务入口跳转至 WebVPN，自动切换为 WebVPN 通道...', 'warn');
+          return { fallbackToWebvpn: true };
+        }
         if (['jwxt-ready', 'login-form', 'captcha', 'slider', 'error', 'extra-verify'].includes(st.status)) {
-          return;
+          return { fallbackToWebvpn: false };
         }
         await sleep(450);
       }
 
       const finalSt = await this.inspectAuthServerState();
-      if (finalSt.status === 'jwxt-redirecting') return;
+      if (finalSt.status === 'jwxt-redirecting') return { fallbackToWebvpn: false };
+      if (isDirect && allowFallbackToWebvpn && !loadRes.ok) {
+        return { fallbackToWebvpn: true };
+      }
 
       const res = await this.requestIntervention({
         step: 2,
         kind: loadRes.ok ? 'unknown' : 'network',
-        title: '进入教务系统超时或页面异常',
-        message: '请在浏览器中手动点击进入「教务管理系统」，进入后程序将自动继续。',
+        title: isDirect ? '校园网直连教务系统超时' : '进入教务系统超时或页面异常',
+        message: isDirect
+          ? '直连教务系统未能完成跳转（如您已离开校园网，可在设置中切换为 WebVPN 通道），也可在浏览器中手动进入后继续。'
+          : '请在浏览器中手动点击进入「教务管理系统」，进入后程序将自动继续。',
+        hintText: loadRes.ok ? '' : (loadRes.errorDescription || ''),
         canRetry: true,
         canSkip: true,
         autoCheckFn: async () => {
@@ -674,13 +895,14 @@ class FjutCrawler {
       });
       if (res.action === 'cancel') throw new CrawlerCancelledError();
       if (res.action === 'retry') continue;
-      return;
+      return { fallbackToWebvpn: false };
     }
   }
 
   async step3UnifiedAuth(username, password) {
     this.progress(45, '正在完成统一身份认证...', 3, 'running');
     this.log('Step 3: 统一身份认证登录...');
+    let reauthCount = 0;
 
     while (true) {
       this.checkCancelled();
@@ -691,6 +913,22 @@ class FjutCrawler {
         return;
       }
       if (state.status === 'need-webvpn') {
+        this.setRoute('webvpn');
+        reauthCount++;
+        if (reauthCount > 2) {
+          const res = await this.requestIntervention({
+            step: 3,
+            kind: 'login-error',
+            title: 'WebVPN 会话反复失效',
+            message: '自动重登超过 2 次仍被退回登录页。为避免账号被锁定，请在浏览器中手动登录后点击「已完成，继续」。',
+            canRetry: true,
+            canSkip: true,
+            autoCheckFn: async () => (await this.inspectAuthServerState()).status === 'jwxt-ready'
+          });
+          if (res.action === 'cancel') throw new CrawlerCancelledError();
+          if (res.action === 'retry') { reauthCount = 0; continue; }
+          return;
+        }
         await this.step1LoginWebVpn(username, password);
         await this.step2EnterJwxt();
         continue;
@@ -741,7 +979,7 @@ class FjutCrawler {
             autoCheckFn: async () => (await this.inspectAuthServerState()).status === 'jwxt-ready'
           });
           if (res.action === 'cancel') throw new CrawlerCancelledError();
-          if (res.action === 'retry') { await this.loadUrlSafe(URLS.jwxtSso, 32000); continue; }
+          if (res.action === 'retry') { await this.loadUrlSafe(this.urls.jwxtSso, 32000); continue; }
           return;
         }
       }
@@ -766,7 +1004,12 @@ class FjutCrawler {
           break;
         }
         if (state.status === 'error') {
-          needIntervention = { kind: 'login-error', title: '统一身份认证失败', message: '请在浏览器中核对账号密码或改用微信扫码登录。', hintText: state.errorText };
+          needIntervention = {
+            kind: 'login-error',
+            title: '统一身份认证失败',
+            message: '请在浏览器中核对账号密码、改用右侧微信扫码登录，或点「中止」返回主界面修改密码。',
+            hintText: state.errorText
+          };
           break;
         }
         if (state.status === 'extra-verify') {
@@ -790,7 +1033,7 @@ class FjutCrawler {
       });
 
       if (res.action === 'cancel') throw new CrawlerCancelledError();
-      if (res.action === 'retry') { await this.loadUrlSafe(URLS.jwxtSso, 32000); continue; }
+      if (res.action === 'retry') { await this.loadUrlSafe(this.urls.jwxtSso, 32000); continue; }
       return;
     }
   }
@@ -975,22 +1218,28 @@ class FjutCrawler {
       const name = stripHtml(item.kcmc || '');
       if (!code && !name) continue;
 
-      const origGrade = stripHtml(item.cj || item.bfzcj || '');
+      const xnm = stripHtml(item.xnmc || item.xnm || '');
+      const xqm = stripHtml(item.xqmmc || item.xqmc || item.xqm || '');
+      const origGrade = stripHtml(item.cj || item.zcj || item.bfzcj || item.kccj || '');
       const retakeGrade = stripHtml(item.bkcj || '');
       const cxbj = stripHtml(item.cxbj || '');
       const ksxz = stripHtml(item.ksxz || '');
 
-      const finalGrade = retakeGrade || origGrade;
-      const evalFinal = CreditLogic.evaluateGrade(finalGrade);
       const evalOrig = CreditLogic.evaluateGrade(origGrade);
+      const evalRetake = CreditLogic.evaluateGrade(retakeGrade);
+      // 若补考有有效成绩且通过，优先取补考；若原成绩已通过但补考字段异常，保留通过状态
+      const useRetake = Boolean(retakeGrade && (evalRetake.passed || !evalOrig.passed));
+      const finalGrade = useRetake ? retakeGrade : origGrade;
+      const evalFinal = useRetake ? evalRetake : evalOrig;
+      const passed = Boolean(evalFinal.passed || evalOrig.passed || evalRetake.passed);
 
       const isRetake = Boolean(
-        retakeGrade || cxbj === '1' || cxbj === '重修' ||
+        useRetake || cxbj === '1' || cxbj === '重修' ||
         ksxz.includes('补考') || ksxz.includes('重修') ||
         evalFinal.isRetake || (retakeGrade && !evalOrig.passed)
       );
 
-      const record = { grade: finalGrade, originalGrade: origGrade, passed: evalFinal.passed, retake: isRetake, courseName: name, courseCode: code };
+      const record = { grade: finalGrade, originalGrade: origGrade, passed, retake: isRetake, courseName: name, courseCode: code, xnm, xqm };
 
       const mergeInto = (key) => {
         if (!key) return;
@@ -1003,9 +1252,14 @@ class FjutCrawler {
 
       if (code) mergeInto(code);
       if (name) mergeInto(`name:${name}`);
+      // 写入按学年学期隔离的精确键，支持重修课程在明细中准确区分历史挂科与后续通过
+      if (xnm && xqm) {
+        if (code) mergeInto(`term:${xnm}|${xqm}|${code}`);
+        if (name) mergeInto(`termName:${xnm}|${xqm}|${name}`);
+      }
 
       if (name.includes('人工智能') && (name.includes('综合能力') || name.includes('提升培训') || name.includes('人工智能培训'))) {
-        if (evalFinal.passed) {
+        if (passed) {
           aiTrainingPassed = true;
           aiCourseInfo = { name, grade: finalGrade };
         }
@@ -1015,29 +1269,37 @@ class FjutCrawler {
     return { gradesMap, aiTrainingPassed, aiCourseInfo, count: (rawRows || []).length };
   }
 
+  async hasVisibleGridRows() {
+    return await this.safeExec(`
+      (() => document.querySelectorAll('#tabGrid tbody tr.jqgrow').length > 0)()
+    `, false);
+  }
+
   async step4QueryCourses(username, password) {
     this.progress(60, '正在打开选课名单页面...', 4, 'running');
     this.log('Step 4: 查询全部学年选课名单...');
 
     let shouldReload = true;
+    let reauthCount = 0;
     while (true) {
       this.checkCancelled();
       if (shouldReload) {
-        const loadRes = await this.loadUrlSafe(URLS.courseList, 32000);
+        const loadRes = await this.loadUrlSafe(this.urls.courseList, 32000);
         if (!loadRes.ok) {
           const res = await this.requestIntervention({
             step: 4,
             kind: 'network',
             title: '选课名单页加载失败',
-            message: `加载失败（${loadRes.errorDescription || '超时'}），可点击重试或手动刷新后读取。`,
+            message: `${loadRes.errorDescription || '页面加载超时'}，可点击「重试」或手动刷新后点「读取当前页」。`,
             canRetry: true,
             canExtractNow: true,
-            canSkip: true
+            canSkip: true,
+            autoCheckFn: async () => await this.hasVisibleGridRows()
           });
           if (res.action === 'cancel') throw new CrawlerCancelledError();
           if (res.action === 'skip') return [];
           if (res.action === 'retry') { shouldReload = true; continue; }
-          if (res.action === 'extract') {
+          if (res.action === 'extract' || res.action === 'auto-detected') {
             const list = this.normalizeCourses((await this.extractGridRows()).rows);
             if (list.length > 0) return list;
             shouldReload = false;
@@ -1048,14 +1310,33 @@ class FjutCrawler {
       shouldReload = true;
 
       const pageState = await this.waitForQueryPageReady(14000);
-      if (pageState.status === 'need-webvpn') {
-        await this.step1LoginWebVpn(username, password);
-        await this.step2EnterJwxt();
-        await this.step3UnifiedAuth(username, password);
-        continue;
-      }
-      if (pageState.status === 'need-auth') {
-        await this.step3UnifiedAuth(username, password);
+      if (pageState.status === 'need-webvpn' || pageState.status === 'need-auth') {
+        reauthCount++;
+        if (reauthCount > 2) {
+          const res = await this.requestIntervention({
+            step: 4,
+            kind: 'login-error',
+            title: '教务登录会话失效',
+            message: '自动重新登录超过 2 次仍被拦截，请在浏览器中手动登录后点击「重试」或「读取当前页」。',
+            canRetry: true,
+            canExtractNow: true,
+            canSkip: true,
+            autoCheckFn: async () => (await this.inspectJwxtQueryPage()).status === 'ready'
+          });
+          if (res.action === 'cancel') throw new CrawlerCancelledError();
+          if (res.action === 'skip') return [];
+          reauthCount = 0;
+          continue;
+        }
+        if (pageState.status === 'need-webvpn') {
+          this.setRoute('webvpn');
+          await this.step1LoginWebVpn(username, password);
+          await this.step2EnterJwxt();
+          await this.step3UnifiedAuth(username, password);
+        } else {
+          await this.loadUrlSafe(this.urls.jwxtSso, 24000);
+          await this.step3UnifiedAuth(username, password);
+        }
         continue;
       }
 
@@ -1064,7 +1345,7 @@ class FjutCrawler {
           step: 4,
           kind: pageState.status === 'captcha' ? 'captcha' : 'popup',
           title: pageState.status === 'captcha' ? '选课查询页需要验证码' : '选课查询页出现弹窗或拦截',
-          message: '请在浏览器中关闭弹窗或处理提示后继续。',
+          message: '请在浏览器中关闭弹窗、完成评教或处理提示，完成后程序将自动继续。',
           hintText: pageState.popupText || '',
           canRetry: true,
           canExtractNow: true,
@@ -1091,11 +1372,12 @@ class FjutCrawler {
           step: 4,
           kind: settle.interrupted,
           title: settle.interrupted === 'captcha' ? '选课查询触发验证码' : '选课查询出现系统弹窗',
-          message: '请在浏览器中处理后点击「读取当前页」继续。',
+          message: '请在浏览器中处理后点击「读取当前页」继续（若表格自动加载出数据也会自动继续）。',
           hintText: settle.text,
           canRetry: true,
           canExtractNow: true,
-          canSkip: true
+          canSkip: true,
+          autoCheckFn: async () => await this.hasVisibleGridRows()
         });
         if (res.action === 'cancel') throw new CrawlerCancelledError();
         if (res.action === 'skip') return [];
@@ -1107,22 +1389,27 @@ class FjutCrawler {
       this.log(`已通过 ${ext.source} 获取 ${courses.length} 条选课记录`, courses.length > 0 ? 'success' : 'warn');
       if (courses.length > 0) return courses;
 
+      let emptyAttemptHint = '';
       while (true) {
         const res = await this.requestIntervention({
           step: 4,
           kind: 'empty-data',
           title: '暂未读到选课记录',
-          message: '请在浏览器中检查表格（可手动点一次页面「查询」），看到数据后点「读取当前页」。',
+          message: '请在浏览器中检查表格（可先将学年/学期选为「全部」后点一次「查询」），出现数据后将自动读取。',
+          hintText: emptyAttemptHint,
           canRetry: true,
           canExtractNow: true,
-          canSkip: true
+          canSkip: true,
+          autoCheckFn: async () => await this.hasVisibleGridRows()
         });
         if (res.action === 'cancel') throw new CrawlerCancelledError();
         if (res.action === 'retry') { shouldReload = true; break; }
         if (res.action === 'skip' || res.action === 'continue') return [];
-        if (res.action === 'extract') {
+        if (res.action === 'extract' || res.action === 'auto-detected') {
           const retryList = this.normalizeCourses((await this.extractGridRows()).rows);
           if (retryList.length > 0) return retryList;
+          emptyAttemptHint = '刚才尝试读取当前页共 0 条记录：请确认浏览器表格中已显示课程行，或先点击页面上的「查询」按钮后再试。';
+          this.log(emptyAttemptHint, 'warn');
         }
       }
     }
@@ -1133,24 +1420,26 @@ class FjutCrawler {
     this.log('Step 5: 查询全部学年成绩...');
 
     let shouldReload = true;
+    let reauthCount = 0;
     while (true) {
       this.checkCancelled();
       if (shouldReload) {
-        const loadRes = await this.loadUrlSafe(URLS.gradeList, 32000);
+        const loadRes = await this.loadUrlSafe(this.urls.gradeList, 32000);
         if (!loadRes.ok) {
           const res = await this.requestIntervention({
             step: 5,
             kind: 'network',
             title: '成绩查询页加载失败',
-            message: `加载失败（${loadRes.errorDescription || '超时'}），可点击重试、读取当前页或跳过此步。`,
+            message: `${loadRes.errorDescription || '页面加载超时'}，可点击「重试」、手动刷新后「读取当前页」，或「跳过」先看选课。`,
             canRetry: true,
             canExtractNow: true,
-            canSkip: true
+            canSkip: true,
+            autoCheckFn: async () => await this.hasVisibleGridRows()
           });
           if (res.action === 'cancel') throw new CrawlerCancelledError();
           if (res.action === 'retry') { shouldReload = true; continue; }
           if (res.action === 'skip') return { gradesMap: {}, aiTrainingPassed: false, skipped: true };
-          if (res.action === 'extract') {
+          if (res.action === 'extract' || res.action === 'auto-detected') {
             const p = this.normalizeGrades((await this.extractGridRows()).rows);
             if (p.count > 0) return p;
             shouldReload = false;
@@ -1161,14 +1450,33 @@ class FjutCrawler {
       shouldReload = true;
 
       const pageState = await this.waitForQueryPageReady(14000);
-      if (pageState.status === 'need-webvpn') {
-        await this.step1LoginWebVpn(username, password);
-        await this.step2EnterJwxt();
-        await this.step3UnifiedAuth(username, password);
-        continue;
-      }
-      if (pageState.status === 'need-auth') {
-        await this.step3UnifiedAuth(username, password);
+      if (pageState.status === 'need-webvpn' || pageState.status === 'need-auth') {
+        reauthCount++;
+        if (reauthCount > 2) {
+          const res = await this.requestIntervention({
+            step: 5,
+            kind: 'login-error',
+            title: '教务登录会话失效',
+            message: '自动重新登录超过 2 次仍被拦截，请在浏览器中手动登录后重试，或点「跳过」先展示已选课程。',
+            canRetry: true,
+            canExtractNow: true,
+            canSkip: true,
+            autoCheckFn: async () => (await this.inspectJwxtQueryPage()).status === 'ready'
+          });
+          if (res.action === 'cancel') throw new CrawlerCancelledError();
+          if (res.action === 'skip') return { gradesMap: {}, aiTrainingPassed: false, skipped: true };
+          reauthCount = 0;
+          continue;
+        }
+        if (pageState.status === 'need-webvpn') {
+          this.setRoute('webvpn');
+          await this.step1LoginWebVpn(username, password);
+          await this.step2EnterJwxt();
+          await this.step3UnifiedAuth(username, password);
+        } else {
+          await this.loadUrlSafe(this.urls.jwxtSso, 24000);
+          await this.step3UnifiedAuth(username, password);
+        }
         continue;
       }
 
@@ -1177,7 +1485,7 @@ class FjutCrawler {
           step: 5,
           kind: pageState.status === 'captcha' ? 'captcha' : 'popup',
           title: pageState.status === 'captcha' ? '成绩查询页需要验证码' : '成绩查询页出现提示或拦截',
-          message: '请在浏览器中处理后继续，或点「跳过」先展示已选课程。',
+          message: '请在浏览器中关闭弹窗或完成评教后自动继续，也可点「跳过」先展示已选课程。',
           hintText: pageState.popupText || '',
           canRetry: true,
           canExtractNow: true,
@@ -1204,11 +1512,12 @@ class FjutCrawler {
           step: 5,
           kind: settle.interrupted,
           title: settle.interrupted === 'captcha' ? '成绩查询需要验证码' : '成绩查询出现弹窗',
-          message: '请在浏览器中处理后点「读取当前页」，或跳过此步。',
+          message: '请在浏览器中处理后点「读取当前页」，或跳过此步先查看选课记录。',
           hintText: settle.text,
           canRetry: true,
           canExtractNow: true,
-          canSkip: true
+          canSkip: true,
+          autoCheckFn: async () => await this.hasVisibleGridRows()
         });
         if (res.action === 'cancel') throw new CrawlerCancelledError();
         if (res.action === 'retry') { shouldReload = true; continue; }
@@ -1223,22 +1532,27 @@ class FjutCrawler {
       }
       if (parsed.count > 0) return parsed;
 
+      let emptyAttemptHint = '';
       while (true) {
         const res = await this.requestIntervention({
           step: 5,
           kind: 'empty-data',
           title: '暂未读到成绩记录',
-          message: '若刚入学尚未出分请点「跳过」；若浏览器中已显示成绩请点「读取当前页」。',
+          message: '若刚入学尚未出分请点「跳过」；若浏览器中可手动查询成绩，显示表格后将自动读取。',
+          hintText: emptyAttemptHint,
           canRetry: true,
           canExtractNow: true,
-          canSkip: true
+          canSkip: true,
+          autoCheckFn: async () => await this.hasVisibleGridRows()
         });
         if (res.action === 'cancel') throw new CrawlerCancelledError();
         if (res.action === 'retry') { shouldReload = true; break; }
         if (res.action === 'skip' || res.action === 'continue') return { gradesMap: {}, aiTrainingPassed: false, skipped: true };
-        if (res.action === 'extract') {
+        if (res.action === 'extract' || res.action === 'auto-detected') {
           const p = this.normalizeGrades((await this.extractGridRows()).rows);
           if (p.count > 0) return p;
+          emptyAttemptHint = '刚才尝试读取当前页共 0 条成绩：请确认浏览器中表格已显示成绩行，或点「跳过」直接查看选课结果。';
+          this.log(emptyAttemptHint, 'warn');
         }
       }
     }
@@ -1274,10 +1588,11 @@ class FjutCrawler {
     }
   }
 
-  async runQuery({ username, password, silentMode = false }) {
+  async runQuery({ username, password, silentMode = false, networkMode = 'auto' }) {
     if (this.isRunning) return { ok: false, error: '当前已有查询正在执行中' };
     this.isRunning = true;
     this.cancelled = false;
+    this.silentMode = Boolean(silentMode);
     const warnings = [];
     let courses = [];
     let gradesMap = {};
@@ -1293,14 +1608,60 @@ class FjutCrawler {
 
       // 通知主进程：收起主窗口 + 弹出左下角置顶极简进度 HUD
       if (this.hudHooks.onQueryStart) this.hudHooks.onQueryStart();
-      this.progress(6, '正在启动教务查询...', 1, 'running');
+
+      // 网络通道智能决策：默认优先探测校园网直连（jwxt.fjut.edu.cn），不可达再走 WebVPN
+      const requestedMode = ['auto', 'direct', 'webvpn'].includes(networkMode) ? networkMode : 'auto';
+      if (requestedMode === 'direct') {
+        this.setRoute('direct');
+        this.progress(8, '已选择校园网直连，跳过 WebVPN...', 1, 'running');
+        this.log('网络通道：强制使用校园网直连（jwxt.fjut.edu.cn），跳过 WebVPN 登录', 'info');
+      } else if (requestedMode === 'webvpn') {
+        this.setRoute('webvpn');
+        this.progress(8, '已选择 WebVPN 通道，准备登录...', 1, 'running');
+        this.log('网络通道：强制使用 WebVPN 校外通道（webvpn.fjut.edu.cn）', 'info');
+      } else {
+        this.setRoute('webvpn');
+        this.progress(6, '正在检测网络环境（优先校园网直连）...', 1, 'running');
+        this.log('正在探测校园网直连可达性（jwxt.fjut.edu.cn）...', 'info');
+        const probe = await this.probeCampusDirect(2800);
+        this.checkCancelled();
+        if (probe.reachable) {
+          this.setRoute('direct');
+          this.log(`校园网直连可用（耗时 ${probe.ms}ms），优先直连教务系统，跳过 WebVPN！`, 'success');
+          this.progress(18, '检测到校园网直连，已跳过 WebVPN', 2, 'running');
+        } else {
+          this.setRoute('webvpn');
+          this.log(`当前无法直连校园网教务（${probe.reason}），自动切换为 WebVPN 通道`, 'info');
+          this.progress(10, '正在切换至 WebVPN 校外通道...', 1, 'running');
+        }
+      }
+
       this.ensureAuthWindow(!silentMode);
 
-      const step1Res = await this.runStepWithRecovery(1, 'WebVPN 登录', () => this.step1LoginWebVpn(username, password), { defaultVal: { studentName: '' } });
-      studentName = (step1Res && step1Res.studentName) || '';
+      if (this.activeRoute === 'direct') {
+        const step2Res = await this.runStepWithRecovery(
+          2,
+          '校园网直连教务系统',
+          () => this.step2EnterJwxt({ allowFallbackToWebvpn: requestedMode === 'auto' }),
+          { defaultVal: { fallbackToWebvpn: false } }
+        );
+        if (step2Res && step2Res.fallbackToWebvpn) {
+          this.setRoute('webvpn');
+          const step1Res = await this.runStepWithRecovery(1, 'WebVPN 登录', () => this.step1LoginWebVpn(username, password), { defaultVal: { studentName: '' } });
+          studentName = (step1Res && step1Res.studentName) || '';
+          await this.runStepWithRecovery(2, '进入教务系统', () => this.step2EnterJwxt({ allowFallbackToWebvpn: false }), { defaultVal: null });
+        }
+      } else {
+        const step1Res = await this.runStepWithRecovery(1, 'WebVPN 登录', () => this.step1LoginWebVpn(username, password), { defaultVal: { studentName: '' } });
+        studentName = (step1Res && step1Res.studentName) || '';
+        await this.runStepWithRecovery(2, '进入教务系统', () => this.step2EnterJwxt({ allowFallbackToWebvpn: false }), { defaultVal: null });
+      }
 
-      await this.runStepWithRecovery(2, '进入教务系统', () => this.step2EnterJwxt(), { defaultVal: null });
       await this.runStepWithRecovery(3, '统一身份认证', () => this.step3UnifiedAuth(username, password), { defaultVal: null });
+
+      if (!studentName) {
+        studentName = await this.extractJwxtStudentName();
+      }
 
       courses = await this.runStepWithRecovery(4, '查询选课名单', () => this.step4QueryCourses(username, password), { defaultVal: [] });
       const gradeRes = await this.runStepWithRecovery(5, '查询成绩单', () => this.step5QueryGrades(username, password), { defaultVal: { gradesMap: {}, aiTrainingPassed: false, skipped: true } });
@@ -1312,10 +1673,20 @@ class FjutCrawler {
       }
 
       this.progress(100, '查询完成，正在打开结果页...', 5, 'done');
-      this.log(`查询全部完成！共获取 ${courses.length} 门选课记录。`, 'success');
+      this.log(`查询全部完成（${this.urls.label}）！共获取 ${courses.length} 门选课记录。`, 'success');
 
       this.hideAuthWindow();
-      const result = { ok: true, courses, gradesMap, aiTrainingPassed, studentName, warnings, queriedAt: new Date().toISOString() };
+      const result = {
+        ok: true,
+        routeMode: this.activeRoute,
+        routeLabel: this.urls.label,
+        courses,
+        gradesMap,
+        aiTrainingPassed,
+        studentName,
+        warnings,
+        queriedAt: new Date().toISOString()
+      };
       this.sendToMain('crawler:result', result);
 
       // 短暂展示「完成」绿勾后自动关闭左下角 HUD 并恢复置顶展示主窗口结果页

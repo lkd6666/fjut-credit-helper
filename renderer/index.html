@@ -70,11 +70,11 @@
 
       <!-- 底部极简账号与查询操作坞 -->
       <div class="sidebar-dock">
-        <button id="btn-open-account" class="account-tile" type="button" title="配置学号、密码、年级与浏览器">
+        <button id="btn-open-account" class="account-tile" type="button" title="配置学号、密码、年级与查询方式">
           <div class="account-avatar" id="dock-avatar">学</div>
           <div class="account-info">
             <div class="account-id" id="dock-user">未配置账号</div>
-            <div class="account-sub" id="dock-sub">2024级 · 本机 Edge</div>
+            <div class="account-sub" id="dock-sub">2024级 · 智能直连</div>
           </div>
           <svg class="account-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
             <path d="M9 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round" />
@@ -103,7 +103,7 @@
         </div>
 
         <div class="dock-utils">
-          <button id="btn-open-browser" class="util-btn" type="button" title="打开所选浏览器访问教务系统">
+          <button id="btn-open-browser" class="util-btn" type="button" title="打开内置教务浏览器访问教务系统">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
               <circle cx="12" cy="12" r="9" />
               <path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18" />
@@ -140,11 +140,11 @@
             <div class="eyebrow">福建理工大学 · 通识选修学分助手</div>
             <h1 class="hero-headline">清晰掌控每一分公选学分</h1>
             <p class="hero-lead">
-              点击开始查询后将自动收起主窗口，在屏幕左下角浮现置顶进度条实时提示；遇到验证码或弹窗可直接就地操作，全部完成后自动弹出学分结果页。
+              自动识别网络环境：在校园网内直连教务系统免登 WebVPN，校外自动切换 WebVPN 通道；查询时左下角置顶显示进度，完成后自动弹出学分结果页。
             </p>
             <div class="hero-cta-row">
               <button id="btn-welcome-query" class="btn btn-ink btn-lg" type="button">登录并查询我的学分</button>
-              <button id="btn-welcome-browse" class="btn btn-soft btn-lg" type="button">浏览 2026-2027-2 可选课程</button>
+              <button id="btn-welcome-browse" class="btn btn-soft btn-lg" type="button">浏览可选通识课程</button>
             </div>
           </div>
 
@@ -169,7 +169,7 @@
             </div>
             <div class="page-head-actions">
               <button id="btn-copy-report" class="btn btn-soft" type="button">复制文字报告</button>
-              <button id="btn-dash-recommend" class="btn btn-ink" type="button">查看 2026-2027-2 推荐</button>
+              <button id="btn-dash-recommend" class="btn btn-ink" type="button">前往智能选课推荐</button>
             </div>
           </header>
 
@@ -203,9 +203,15 @@
                 <span id="kpi-pub-count" class="metric-muted">共 0 门</span>
               </div>
               <div class="stat-tri">
-                <div><strong id="kpi-pass-cnt">0</strong><span>合格</span></div>
-                <div><strong id="kpi-pending-cnt" class="c-amber">0</strong><span>待出分</span></div>
-                <div><strong id="kpi-fail-cnt" class="c-rose">0</strong><span>不合格</span></div>
+                <button class="stat-tri-btn" type="button" data-jump-course-filter="passed" title="查看已合格公选课明细">
+                  <strong id="kpi-pass-cnt">0</strong><span>合格</span>
+                </button>
+                <button class="stat-tri-btn" type="button" data-jump-course-filter="pending" title="查看待出分课程明细">
+                  <strong id="kpi-pending-cnt" class="c-amber">0</strong><span>待出分</span>
+                </button>
+                <button class="stat-tri-btn" type="button" data-jump-course-filter="failed" title="查看不合格课程明细">
+                  <strong id="kpi-fail-cnt" class="c-rose">0</strong><span>不合格</span>
+                </button>
               </div>
               <div id="kpi-projected-meta" class="metric-sub">全部出分后预计 0.0 分</div>
             </div>
@@ -266,8 +272,11 @@
             <p class="page-sub">公选与通识课程自动置顶，点击课程代码可直接复制</p>
           </div>
           <div class="search-field compact">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5" stroke-linecap="round"/></svg>
+            <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5" stroke-linecap="round"/></svg>
             <input id="courses-search" type="text" placeholder="搜索课程、代码、归属..." />
+            <button id="btn-clear-courses-search" class="search-clear hidden" type="button" aria-label="清空搜索">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18" stroke-linecap="round"/></svg>
+            </button>
           </div>
         </header>
 
@@ -334,8 +343,11 @@
         <!-- 单行极简筛选栏（全部采用自定义动画下拉组件，零原生 select） -->
         <div class="filter-bar">
           <div class="search-field flex-1">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5" stroke-linecap="round"/></svg>
+            <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5" stroke-linecap="round"/></svg>
             <input id="rec-search" type="text" placeholder="搜索课程名、代码、教师、学院或备注..." />
+            <button id="btn-clear-rec-search" class="search-clear hidden" type="button" aria-label="清空搜索">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18" stroke-linecap="round"/></svg>
+            </button>
           </div>
           <div id="sel-rec-grade"></div>
           <div id="sel-rec-campus"></div>
@@ -353,7 +365,7 @@
         <header class="page-head">
           <div>
             <h1 class="page-title">运行日志</h1>
-            <p class="page-sub">实时记录浏览器连接、登录与数据拉取过程</p>
+            <p class="page-sub">实时记录教务登录、页面流转与数据采集过程</p>
           </div>
           <div class="page-head-actions">
             <button id="btn-export-logs" class="btn btn-soft" type="button">导出脱敏日志</button>
@@ -409,18 +421,28 @@
           <label for="input-password">统一认证密码</label>
           <div class="pwd-field">
             <input id="input-password" class="clean-input" type="password" placeholder="WebVPN / 信息门户密码" autocomplete="off" />
-            <button id="btn-toggle-pwd" class="pwd-eye" type="button" title="显示/隐藏密码">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <button id="btn-toggle-pwd" class="pwd-eye" type="button" title="显示/隐藏密码" aria-label="显示/隐藏密码">
+              <svg id="icon-eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                 <path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z" />
                 <circle cx="12" cy="12" r="2.8" />
+              </svg>
+              <svg id="icon-eye-off" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M3 3l18 18" stroke-linecap="round" />
+                <path d="M10.6 10.6a2.8 2.8 0 003.8 3.8M9.9 5.1A10.7 10.7 0 0112 4.9c6.2 0 10 7.1 10 7.1a18.5 18.5 0 01-4 4.8M6.5 6.5A18.3 18.3 0 002 12s3.8 7.1 10 7.1a10.4 10.4 0 003.4-.6" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </button>
           </div>
         </div>
 
-        <div class="form-field">
-          <label>入学年级</label>
-          <div id="sel-grade"></div>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label>入学年级</label>
+            <div id="sel-grade"></div>
+          </div>
+          <div class="form-field">
+            <label>网络通道</label>
+            <div id="sel-network"></div>
+          </div>
         </div>
 
         <label class="toggle-line sheet-switch">
@@ -514,20 +536,28 @@
       </div>
 
       <div class="sheet-body import-body">
+        <div id="imp-manual-alert" class="import-alert hidden"></div>
+
         <div class="form-field">
           <label for="input-import-title">选课表显示标题（将标明在推荐页顶部）</label>
           <input id="input-import-title" class="clean-input" type="text" placeholder="例如：2026-2027学年第二学期全校通识选修课可选课程" />
         </div>
 
-        <!-- 可折叠列映射微调面板（兼容任意改版表头） -->
+        <!-- 可折叠列映射微调面板（兼容任意改版表头，支持手动切换表头所在行） -->
         <div class="mapping-box" id="imp-mapping-box">
           <button id="btn-toggle-mapping" class="mapping-toggle" type="button">
-            <span>列映射检查与微调（如表头改版可在此手动对齐）</span>
+            <span>表头行与列映射微调（如表头改版可在此手动对齐）</span>
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
               <path d="M5.5 7.75L10 12.25L14.5 7.75" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
           </button>
-          <div id="imp-mapping-grid" class="mapping-grid hidden"></div>
+          <div id="imp-mapping-panel" class="hidden">
+            <div id="imp-header-row-wrap" class="mapping-header-row hidden">
+              <label>表头所在行</label>
+              <div id="sel-imp-header-row"></div>
+            </div>
+            <div id="imp-mapping-grid" class="mapping-grid"></div>
+          </div>
         </div>
 
         <!-- 解析结果预览 -->

@@ -25,6 +25,15 @@ let mainWindow = null;
 let hudWindow = null;
 let crawler = null;
 let isQuitting = false;
+let hudUserMoved = false;
+let hudProgrammaticResize = false;
+
+function writeJsonAtomic(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
+  fs.renameSync(tmpPath, filePath);
+}
 
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'config.json');
@@ -47,6 +56,7 @@ function loadConfigSafe() {
     username: '',
     password: '',
     grade: '2024',
+    networkMode: 'auto',
     silentMode: false,
     rememberPassword: true,
     theme: 'light',
@@ -64,17 +74,17 @@ function loadConfigSafe() {
 function saveConfigSafe(cfg) {
   try {
     const cfgPath = getConfigPath();
-    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
     const toSave = {
       username: String(cfg.username || ''),
       password: cfg.rememberPassword ? String(cfg.password || '') : '',
       grade: String(cfg.grade || '2024'),
+      networkMode: ['auto', 'direct', 'webvpn'].includes(cfg.networkMode) ? cfg.networkMode : 'auto',
       silentMode: Boolean(cfg.silentMode),
       rememberPassword: Boolean(cfg.rememberPassword),
       theme: cfg.theme === 'dark' ? 'dark' : 'light',
       wishlist: Array.isArray(cfg.wishlist) ? cfg.wishlist : []
     };
-    fs.writeFileSync(cfgPath, JSON.stringify(toSave, null, 2), 'utf-8');
+    writeJsonAtomic(cfgPath, toSave);
     if (hudWindow && !hudWindow.isDestroyed()) {
       hudWindow.webContents.send('hud:theme', toSave.theme);
     }
@@ -115,15 +125,35 @@ function loadActiveCatalog() {
 
 // ==================== 左下角极简置顶悬浮进度窗（HUD） ====================
 
-const HUD_COMPACT = { width: 356, height: 138 };
-const HUD_EXPANDED = { width: 388, height: 266 };
+const HUD_COMPACT = { width: 364, height: 144 };
+const HUD_EXPANDED = { width: 396, height: 266 };
 
-function positionHudBottomLeft(win, { width, height }) {
+function applyHudBounds(win, { width, height }, forceBottomLeft = false) {
   if (!win || win.isDestroyed()) return;
-  const wa = screen.getPrimaryDisplay().workArea;
-  const x = wa.x + 18;
-  const y = wa.y + wa.height - height - 18;
-  win.setBounds({ x, y, width, height }, true);
+  const curBounds = win.getBounds();
+  const display = hudUserMoved && !forceBottomLeft
+    ? screen.getDisplayMatching(curBounds)
+    : screen.getPrimaryDisplay();
+  const wa = display.workArea;
+
+  const targetW = Math.round(width || curBounds.width || HUD_COMPACT.width);
+  const targetH = Math.max(132, Math.min(380, Math.round(height || curBounds.height || HUD_COMPACT.height)));
+
+  let x;
+  let y;
+  if (hudUserMoved && !forceBottomLeft) {
+    // 保留用户拖拽后的位置，底边锚定向上展开，同时防止超出工作区边缘
+    const bottomEdge = curBounds.y + curBounds.height;
+    x = Math.max(wa.x + 8, Math.min(curBounds.x, wa.x + wa.width - targetW - 8));
+    y = Math.max(wa.y + 8, Math.min(bottomEdge - targetH, wa.y + wa.height - targetH - 8));
+  } else {
+    x = wa.x + 18;
+    y = wa.y + wa.height - targetH - 18;
+  }
+
+  hudProgrammaticResize = true;
+  win.setBounds({ x, y, width: targetW, height: targetH }, true);
+  setTimeout(() => { hudProgrammaticResize = false; }, 120);
 }
 
 function ensureHudWindow() {
@@ -161,6 +191,12 @@ function ensureHudWindow() {
     hudWindow.webContents.send('hud:theme', cfg.theme || 'light');
   });
 
+  hudWindow.on('moved', () => {
+    if (!hudProgrammaticResize && hudWindow && hudWindow.isVisible()) {
+      hudUserMoved = true;
+    }
+  });
+
   hudWindow.on('close', (e) => {
     if (!isQuitting) {
       e.preventDefault();
@@ -172,11 +208,13 @@ function ensureHudWindow() {
 }
 
 function showHudWindow() {
+  hudUserMoved = false;
   const hud = ensureHudWindow();
-  positionHudBottomLeft(hud, HUD_COMPACT);
+  applyHudBounds(hud, HUD_COMPACT, true);
   const cfg = loadConfigSafe();
   if (!hud.webContents.isLoading()) {
     hud.webContents.send('hud:theme', cfg.theme || 'light');
+    hud.webContents.send('hud:update', { type: 'start', silentMode: Boolean(cfg.silentMode) });
   }
   hud.showInactive();
   hud.setAlwaysOnTop(true, 'floating');
@@ -205,6 +243,7 @@ function showMainWindowAndFocus() {
 
 function createMainWindow() {
   Menu.setApplicationMenu(null);
+  const initialCfg = loadConfigSafe();
 
   mainWindow = new BrowserWindow({
     width: 1320,
@@ -213,7 +252,7 @@ function createMainWindow() {
     minHeight: 660,
     title: '福工选课助手 · 福建理工大学公选课学分查询',
     icon: getIconPath(),
-    backgroundColor: '#f6f7f9',
+    backgroundColor: initialCfg.theme === 'dark' ? '#0c0f16' : '#f6f7f9',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -252,20 +291,20 @@ function createMainWindow() {
       },
       onProgress: (p) => {
         if (hudWindow && !hudWindow.isDestroyed()) {
-          positionHudBottomLeft(hudWindow, HUD_COMPACT);
+          applyHudBounds(hudWindow, HUD_COMPACT);
           hudWindow.webContents.send('hud:update', { type: 'progress', ...p });
         }
       },
       onIntervention: (payload) => {
         const hud = ensureHudWindow();
-        positionHudBottomLeft(hud, HUD_EXPANDED);
+        applyHudBounds(hud, HUD_EXPANDED);
         hud.show();
         hud.setAlwaysOnTop(true, 'floating');
         hud.webContents.send('hud:update', { type: 'intervention', ...payload });
       },
       onInterventionCleared: (info) => {
         if (hudWindow && !hudWindow.isDestroyed()) {
-          positionHudBottomLeft(hudWindow, HUD_COMPACT);
+          applyHudBounds(hudWindow, HUD_COMPACT);
           hudWindow.webContents.send('hud:update', { type: 'intervention-cleared', ...info });
         }
       },
@@ -306,9 +345,9 @@ ipcMain.handle('catalog:pick-and-parse', async () => {
   }
 });
 
-ipcMain.handle('catalog:parse-path', (_, { filePath, customMapping }) => {
+ipcMain.handle('catalog:parse-path', (_, { filePath, customMapping, headerRowOverride }) => {
   try {
-    return parseCourseFile(filePath, customMapping || null);
+    return parseCourseFile(filePath, customMapping || null, headerRowOverride ?? null);
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -328,8 +367,7 @@ ipcMain.handle('catalog:save-custom', (_, { title, fileName, courses }) => {
       courses
     };
     const p = getCustomCatalogPath();
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify(payload, null, 2), 'utf-8');
+    writeJsonAtomic(p, payload);
     return { ok: true, catalog: payload };
   } catch (err) {
     return { ok: false, error: err.message };
@@ -349,12 +387,14 @@ ipcMain.handle('catalog:reset-default', () => {
 ipcMain.handle('query:start', async (_, params) => {
   if (!crawler) return { ok: false, error: '抓取引擎未初始化' };
   const username = String(params?.username || '').trim();
-  const password = String(params?.password || '').trim();
+  // 注意：不对密码执行 trim()，避免误删首尾含空格的合法密码
+  const password = String(params?.password || '');
   if (!username || !password) return { ok: false, error: '请先填写学号和统一认证密码' };
   return await crawler.runQuery({
     username,
     password,
-    silentMode: Boolean(params?.silentMode)
+    silentMode: Boolean(params?.silentMode),
+    networkMode: params?.networkMode || 'auto'
   });
 });
 
@@ -368,13 +408,23 @@ ipcMain.handle('query:clear-session', async () => {
   return { ok: true };
 });
 
-ipcMain.handle('browser:open', () => (crawler ? crawler.openOrFocusBrowser() : { visible: false }));
+ipcMain.handle('browser:open', async () => {
+  if (!crawler) return { visible: false };
+  const cfg = loadConfigSafe();
+  return await crawler.openOrFocusBrowser(cfg.networkMode || 'auto');
+});
 ipcMain.handle('browser:focus', () => {
   if (crawler) crawler.showAuthWindow();
   return { ok: true };
 });
 ipcMain.handle('main:show', () => {
   showMainWindowAndFocus();
+  return { ok: true };
+});
+ipcMain.handle('hud:resize', (_, { width, height } = {}) => {
+  if (hudWindow && !hudWindow.isDestroyed()) {
+    applyHudBounds(hudWindow, { width, height });
+  }
   return { ok: true };
 });
 ipcMain.handle('intervention:resolve', (_, action) => (crawler ? crawler.resolveIntervention(action) : { ok: false }));
