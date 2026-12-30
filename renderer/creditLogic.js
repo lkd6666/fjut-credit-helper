@@ -105,8 +105,8 @@
     const retakeKeywords = ['补考', '重修'];
     const isRetake = retakeKeywords.some((kw) => raw.includes(kw));
 
-    // 先判断明确的不合格关键词，避免“不合格”被“合格”误匹配
-    const failKeywords = ['不合格', '不及格', '不通过', '未通过', '缺考', '作弊', '违纪', '取消', '缓考', 'fail'];
+    // 先判断明确的不合格关键词，避免“不合格/未合格/不及格/未及格”被正向词误匹配
+    const failKeywords = ['不合格', '未合格', '不及格', '未及格', '不通过', '未通过', '缺考', '作弊', '违纪', '取消', '缓考', 'fail'];
     if (failKeywords.some((kw) => lower.includes(kw)) || lower === 'f') {
       return { passed: false, isRetake: false, valid: true };
     }
