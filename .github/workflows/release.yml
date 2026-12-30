@@ -43,7 +43,7 @@ jobs:
           node --check renderer/creditLogic.js
           node --check renderer/select.js
           node --check renderer/app.js
-          node -e "const assert=require('assert'); const L=require('./renderer/creditLogic'); const d=require('./data/courses_data.json'); assert(d.courses.length>=100); assert.strictEqual(L.evaluateGrade('不合格').passed, false); assert.strictEqual(L.evaluateGrade('合格').passed, true); console.log('CI checks passed:', d.courses.length, 'courses');"
+          node -e "const assert=require('assert'); const L=require('./renderer/creditLogic'); const d=require('./data/courses_data.json'); assert(d.courses.length>=100); assert.strictEqual(L.evaluateGrade('不合格').passed, false); assert.strictEqual(L.evaluateGrade('未合格').passed, false); assert.strictEqual(L.evaluateGrade('不及格').passed, false); assert.strictEqual(L.evaluateGrade('未及格').passed, false); assert.strictEqual(L.evaluateGrade('未通过').passed, false); assert.strictEqual(L.evaluateGrade('合格').passed, true); console.log('CI checks passed:', d.courses.length, 'courses');"
 
       - name: 打包 Windows 极简便携版 (.exe)
         shell: pwsh
